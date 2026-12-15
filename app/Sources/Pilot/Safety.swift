@@ -1,0 +1,95 @@
+// G-Pilot: stops before sending, deleting, paying or typing into password fields, using the real UI element under the action.
+import AppKit
+import ApplicationServices
+
+enum Risk {
+    case none, send, delete, pay, password
+}
+
+struct SafetyCheck {
+    let risk: Risk
+    let label: String
+}
+
+enum Safety {
+    private static let messaging: Set<String> = [
+        "com.apple.MobileSMS", "net.whatsapp.WhatsApp", "com.apple.mail", "com.tinyspeck.slackmacgap",
+        "com.hnc.Discord", "ru.keepcoder.Telegram", "com.facebook.archon", "com.microsoft.teams2", "us.zoom.xos"
+    ]
+    private static let send = pattern("send|wyslij|wysli|post|opublikuj|publish|reply|odpowiedz|submit|tweet|share|udostepnij|przeslij|komentuj")
+    private static let delete = pattern("delete|usun|remove|trash|kosz|oproznij|erase|wymaz|discard|odrzuc|wyczysc|empty trash")
+    private static let pay = pattern("pay|zaplac|zaplaty|platnosc|platnosci|buy|kup|kupuje|order|zamow|zamawiam|checkout|purchase|subscribe|subskrybuj|zakup|doladuj|przelew|transfer|oplac|place order")
+    private static let secret = pattern("password|haslo|hasla|passcode|pin|kod sms|cvv|cvc")
+    private static let messageField = pattern("message|wiadomosc|wiadomosci|chat|czat|comment|komentarz|reply|odpowiedz")
+
+    private static func pattern(_ words: String) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: "\\b(\(words))\\b", options: [.caseInsensitive])
+    }
+
+    private static func fold(_ s: String) -> String {
+        s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+            .replacingOccurrences(of: "ł", with: "l")
+    }
+
+    private static func hits(_ r: NSRegularExpression, _ s: String) -> Bool {
+        let f = fold(s)
+        return r.firstMatch(in: f, range: NSRange(f.startIndex..., in: f)) != nil
+    }
+
+    private static func attr(_ el: AXUIElement, _ name: String) -> String {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success else { return "" }
+        return (v as? String) ?? ""
+    }
+
+    static func element(at p: CGPoint) -> (role: String, text: String) {
+        var el: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &el) == .success,
+              let el else { return ("", "") }
+        let text = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXValueAttribute]
+            .map { attr(el, $0 as String) }.filter { !$0.isEmpty && $0.count < 120 }.joined(separator: " ")
+        return (attr(el, kAXRoleAttribute as String), text)
+    }
+
+    static func focusedIsSecure() -> Bool {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &v) == .success,
+              let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return false }
+        let el = v as! AXUIElement
+        return attr(el, kAXSubroleAttribute as String) == "AXSecureTextField" || attr(el, kAXRoleAttribute as String) == "AXSecureTextField"
+    }
+
+    static func check(_ action: Action, at p: CGPoint?) -> SafetyCheck {
+        let app = NSWorkspace.shared.frontmostApplication
+        let appName = app?.localizedName ?? ""
+        let inMessenger = messaging.contains(app?.bundleIdentifier ?? "")
+        switch action {
+        case .click(let e, _, _), .doubleClick(let e, _, _):
+            let ax: (role: String, text: String) = p.map(element(at:)) ?? (role: "", text: "")
+            let words = e + " " + ax.text
+            let name = ax.text.isEmpty ? e : ax.text
+            if hits(pay, words) { return SafetyCheck(risk: .pay, label: "Kliknąć „\(name)” w \(appName). To może być płatność albo zakup.") }
+            if hits(delete, words) { return SafetyCheck(risk: .delete, label: "Kliknąć „\(name)” w \(appName). To może coś usunąć.") }
+            if hits(send, words) { return SafetyCheck(risk: .send, label: "Kliknąć „\(name)” w \(appName). To może coś wysłać.") }
+        case .write(let t, let enter):
+            if focusedIsSecure() { return SafetyCheck(risk: .password, label: "To pole hasła. Wpisz je sam, potem wznów.") }
+            if enter && (inMessenger || hits(messageField, t)) {
+                return SafetyCheck(risk: .send, label: "Wysłać „\(t)” w \(appName).")
+            }
+        case .key(let c):
+            let k = c.lowercased().replacingOccurrences(of: " ", with: "")
+            if (k == "enter" || k == "return" || k == "cmd+enter" || k == "cmd+return") && inMessenger {
+                return SafetyCheck(risk: .send, label: "Nacisnąć Enter w \(appName). To może wysłać wiadomość.")
+            }
+            if k == "cmd+backspace" || k == "cmd+delete" || k == "shift+cmd+backspace" || k == "cmd+shift+backspace" || k == "cmd+shift+delete" {
+                return SafetyCheck(risk: .delete, label: "Nacisnąć \(c) w \(appName). To usuwa.")
+            }
+        default:
+            break
+        }
+        if case .write(let t, _) = action, hits(secret, t) {
+            return SafetyCheck(risk: .password, label: "Wygląda na hasło albo kod. Wpisz je sam, potem wznów.")
+        }
+        return SafetyCheck(risk: .none, label: "")
+    }
+}
