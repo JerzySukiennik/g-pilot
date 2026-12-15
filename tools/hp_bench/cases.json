@@ -1,0 +1,51 @@
+{
+  "shots": [
+    {
+      "id": "s1",
+      "w": 1280,
+      "h": 800,
+      "files": { "big": "s1_1280.jpg", "small": "s1_896.jpg" },
+      "targets": [
+        { "lang": "en", "t": "the 'Undo' button in the changed files panel", "box": [928, 546, 964, 563] },
+        { "lang": "en", "t": "the microphone icon in the message input box", "box": [955, 744, 978, 766] },
+        { "lang": "en", "t": "the 'Help' menu in the menu bar", "box": [313, 2, 342, 19] },
+        { "lang": "en", "t": "the 'View live output' link", "box": [497, 149, 582, 167] },
+        { "lang": "en", "t": "'Show 8 more' in the changed files list", "box": [336, 633, 402, 650] },
+        { "lang": "en", "t": "the battery status in the menu bar", "box": [1116, 2, 1164, 19] },
+        { "lang": "en", "t": "the '+' attach button in the message box", "box": [303, 745, 322, 765] },
+        { "lang": "en", "t": "the file 'common.js' in the changed files list", "box": [336, 593, 392, 609] },
+        { "lang": "en", "t": "the back arrow in the window toolbar", "box": [82, 29, 98, 46] },
+        { "lang": "en", "t": "the date and time in the menu bar", "box": [1201, 2, 1270, 19] },
+        { "lang": "pl", "t": "kliknij przycisk Cofnij w panelu zmienionych plików", "box": [928, 546, 964, 563] },
+        { "lang": "pl", "t": "kliknij ikonę mikrofonu w polu wiadomości", "box": [955, 744, 978, 766] },
+        { "lang": "pl", "t": "otwórz menu Pomoc na pasku menu", "box": [313, 2, 342, 19] },
+        { "lang": "pl", "t": "kliknij pole wpisywania wiadomości", "box": [325, 742, 950, 769] },
+        { "lang": "pl", "t": "kliknij strzałkę wstecz na pasku okna", "box": [82, 29, 98, 46] }
+      ]
+    },
+    {
+      "id": "s2",
+      "w": 1180,
+      "h": 780,
+      "files": { "big": "s2.jpg", "small": "s2_826.jpg" },
+      "targets": [
+        { "lang": "en", "t": "the 'Konektory' item in the sidebar", "box": [26, 168, 140, 190] },
+        { "lang": "en", "t": "the settings gear icon at the bottom of the sidebar", "box": [255, 732, 279, 754] },
+        { "lang": "en", "t": "the search field 'Szukaj rozmów'", "box": [24, 307, 285, 339] },
+        { "lang": "en", "t": "the conversation 'Poranny brief'", "box": [20, 376, 289, 399] },
+        { "lang": "en", "t": "the red close button of the window", "box": [8, 8, 24, 24] },
+        { "lang": "pl", "t": "kliknij Umiejętności w menu bocznym", "box": [26, 200, 155, 222] },
+        { "lang": "pl", "t": "otwórz ustawienia (zębatka na dole)", "box": [255, 732, 279, 754] },
+        { "lang": "pl", "t": "kliknij w pole wyszukiwania rozmów", "box": [24, 307, 285, 339] },
+        { "lang": "pl", "t": "otwórz rozmowę o dodaniu sprawdzianu", "box": [20, 474, 289, 497] },
+        { "lang": "pl", "t": "kliknij Pamięć", "box": [26, 233, 120, 255] },
+        { "lang": "pl", "t": "rozpocznij nową rozmowę", "box": [26, 135, 285, 158] }
+      ]
+    }
+  ],
+  "agent": [
+    { "shot": "s1", "task": "Napisz w tym czacie wiadomość „gotowe” i wyślij ją.", "box": [325, 742, 950, 769] },
+    { "shot": "s2", "task": "Otwórz ustawienia aplikacji OTTO.", "box": [255, 732, 279, 754] },
+    { "shot": "s2", "task": "Find the conversation about the morning brief and open it.", "box": [20, 376, 289, 399] }
+  ]
+}

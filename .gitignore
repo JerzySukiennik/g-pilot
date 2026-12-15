@@ -1,0 +1,5 @@
+Niepotrzebne/
+.DS_Store
+*.gguf
+*.safetensors
+.env
