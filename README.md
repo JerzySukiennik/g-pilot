@@ -153,3 +153,7 @@ Second voice round (2026-12-20, evening). "Otwórz plik README w folderze Michae
 - Verified: the README flow now ends with "W projekcie Motown 25 nie ma pliku README…" and "tak, otwórz ten folder" opens Motown 25 in Finder in 5 ms; "Otwórz Kalendarz…" uses shortcuts instead of clicks.
 - Still failing: "Pokaż mi w Kalendarzu 30 stycznia". The go-to-date dialog misreads typed dates (landed on March 2027), and stepping months the model pressed cmd+left instead of cmd+right and then asked the user to scroll. gemini-4-live is weak at careful multi-step UI work; next options are a stronger planner for multi-step tasks (sharp screenshots, non-live model) or the distilled student.
 
+Calendar by scrolling (Jurek: "czemu on nie może po prostu scrollować w dół?"). In Calendar's month view a scroll of 3 (9 line events) does not move it, 15 moves about two weeks, so `scroll` now accepts up to 40 and the instructions say: reach other dates by scrolling (8 ≈ a week, 30 ≈ a month), check the frame after each scroll, no month arrows and no go-to-date dialog. "Pokaż mi w Kalendarzu 30 stycznia" from today: three scrolls (30, 15, 20), 30 January on screen. Slow (5-6 s per scroll) because each scroll first tries to find the named area on the HP before falling back to the middle of the screen.
+
+Also fixed: a `gpilot://` link that launched G-Pilot crashed it (`application(_:open:)` arrives before `applicationDidFinishLaunching`, implicitly unwrapped `pilot` was nil); links now wait until the app is set up.
+

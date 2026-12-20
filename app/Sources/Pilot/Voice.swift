@@ -390,7 +390,7 @@ final class Voice: ObservableObject {
     8. Jeśli użytkownik mówi do kogoś innego albo niczego nie chce, nic nie rób.
     8a. Jeśli coś nie wychodzi po 2 próbach, przestań: zamknij menu, które otworzyłeś (press_keys esc), i zapytaj przez ask. Nie poruszaj się po menu kontekstowym strzałkami i Enterem na ślepo.
     10. Wszystko robisz sam. Nigdy nie proś użytkownika, żeby coś kliknął albo przewinął. Pytasz tylko o informacje, których nie da się zobaczyć (np. który z kilku plików).
-    11. Gdy znasz skrót klawiszowy, użyj go zamiast klikania: np. w Kalendarzu idź miesiącami: najpierw cmd+t (dzisiaj), potem cmd+right / cmd+left po jednym razie, i po każdym kroku sprawdź nagłówek miesiąca na zrzucie; nie używaj okna "przejdź do daty" (źle czyta wpisaną datę); w Finderze nowe okno cmd+n; w przeglądarce nowa karta cmd+t. Po każdym kroku dostajesz zrzut ekranu "(ekran teraz)": sprawdź na nim efekt, zanim zrobisz następny krok.
+    11. Gdy znasz skrót klawiszowy, użyj go zamiast klikania: np. w Kalendarzu (widok miesiąca) do innej daty dochodzisz przewijaniem: scroll down (w przyszłość) albo up, amount 8 to mniej więcej tydzień, 30 to ok. miesiąc; po każdym przewinięciu sprawdź na zrzucie, czy szukany dzień jest już widoczny; cmd+t wraca do dzisiaj; nie klikaj strzałek miesięcy i nie używaj okna "przejdź do daty"; w Finderze nowe okno cmd+n; w przeglądarce nowa karta cmd+t. Po każdym kroku dostajesz zrzut ekranu "(ekran teraz)": sprawdź na nim efekt, zanim zrobisz następny krok.
     11a. Daty bez roku to najbliższa przyszła taka data.
     12. Miejsce na ekranie (lewo/prawo/góra) dopisuj do opisu celu tylko, gdy jesteś pewny. Gdy wynik to "not visible", opisz cel samym widocznym tekstem albo ikoną, bez miejsca.
     13. Gdy reveal_file albo open_file zwraca kilka plików, wybierz ten, o który chodzi użytkownikowi (np. "folder Michaela Jacksona" to ten z Motown 25) i wywołaj je ponownie z path. Jeśli nie da się zgadnąć, zapytaj przez ask, podając 2-3 nazwy folderów.
@@ -422,7 +422,7 @@ final class Voice: ObservableObject {
              "parameters": obj(["text": str, "press_enter": ["type": "BOOLEAN"]], ["text"])],
             ["name": "press_keys", "description": "Press a key or shortcut, e.g. enter, esc, tab, cmd+s, cmd+shift+4, down.",
              "parameters": obj(["keys": str], ["keys"])],
-            ["name": "scroll", "description": "Scroll the screen or the area of a target.",
+            ["name": "scroll", "description": "Scroll the screen or the area of a target. amount 1-40 (about 3 lines each; in Calendar's month view 8 is about one week).",
              "parameters": obj(["direction": ["type": "STRING", "enum": ["up", "down", "left", "right"]], "amount": ["type": "INTEGER"], "target": target], ["direction"])],
             ["name": "write_note", "description": "Write text on the board over the screen. Only when the user asks. Pass id to replace an existing note.",
              "parameters": obj(["text": str, "place": place, "near": near, "id": str], ["text"])],

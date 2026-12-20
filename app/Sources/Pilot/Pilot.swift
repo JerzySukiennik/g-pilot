@@ -692,7 +692,7 @@ final class Pilot: ObservableObject {
             if case .success(let q) = await locate(target) { at = q } else { note = " (in the middle of the screen)" }
         }
         do {
-            try await acting { try await exec.scroll(at: at, direction: direction.isEmpty ? "down" : direction, amount: max(1, min(15, amount))) }
+            try await acting { try await exec.scroll(at: at, direction: direction.isEmpty ? "down" : direction, amount: max(1, min(40, amount))) }
             _ = await screen.settle(since: Date(), expect: 0.4)
             return "scrolled \(direction)" + note
         } catch {

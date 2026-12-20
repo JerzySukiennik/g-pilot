@@ -46,6 +46,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         voiceKey = Hotkey(id: 2, key: kVK_ANSI_V) { [weak self] in MainActor.assumeIsolated { self?.voice.toggle() } }
         drawKey = Hotkey(id: 3, key: kVK_ANSI_D) { [weak self] in MainActor.assumeIsolated { self?.board.toggleDrawing() } }
+        if !pendingURLs.isEmpty {
+            let urls = pendingURLs
+            pendingURLs = []
+            DispatchQueue.main.async { [weak self] in self?.application(NSApp, open: urls) }
+        }
         panel.show()
         NSApp.activate()
     }
@@ -55,7 +60,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    /// A gpilot:// link can launch G-Pilot, and AppKit then delivers it before applicationDidFinishLaunching:
+    /// keep it until everything exists (handling it right away crashed on the not yet created pilot).
+    private var pendingURLs: [URL] = []
+
     func application(_ application: NSApplication, open urls: [URL]) {
+        guard pilot != nil, voice != nil, panel != nil else {
+            pendingURLs += urls
+            return
+        }
         for url in urls where url.scheme == "gpilot" {
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             switch url.host {
