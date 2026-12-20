@@ -684,10 +684,36 @@ final class Pilot: ObservableObject {
         }
     }
 
+    /// Centre of the focused window of the app in front, from Accessibility; nil when it has none.
+    private func frontWindowCenter() -> CGPoint? {
+        guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier != Bundle.main.bundleIdentifier else { return nil }
+        let el = AXUIElementCreateApplication(app.processIdentifier)
+        var w: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXFocusedWindowAttribute as CFString, &w) == .success, let w,
+              CFGetTypeID(w) == AXUIElementGetTypeID() else { return nil }
+        let win = w as! AXUIElement
+        var pos: CFTypeRef?, size: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(win, kAXPositionAttribute as CFString, &pos) == .success,
+              AXUIElementCopyAttributeValue(win, kAXSizeAttribute as CFString, &size) == .success,
+              let pos, let size else { return nil }
+        var p = CGPoint.zero, s = CGSize.zero
+        AXValueGetValue(pos as! AXValue, .cgPoint, &p)
+        AXValueGetValue(size as! AXValue, .cgSize, &s)
+        guard s.width > 50, s.height > 50 else { return nil }
+        return CGPoint(x: p.x + s.width / 2, y: p.y + s.height / 2)
+    }
+
+    /// Only a part of a window (sidebar, list, panel, popup) needs finding before scrolling; anything else ("December
+    /// 2026", "kalendarz główny") scrolls the middle of the front window at once instead of asking the HP for 2-3 s.
+    private static let subArea = try! NSRegularExpression(pattern:
+        "\\b(pas\\w*|boczn\\w*|panel\\w*|list\\w*|kolumn\\w*|tabel\\w*|okienk\\w*|popup|dialog\\w*|menu|sidebar|list|column|table|pane|panel|inspector|drawer)\\b")
+
     func toolScroll(_ direction: String, amount: Int, target: String) async -> String {
-        var at = CGPoint(x: exec.screen.midX, y: exec.screen.midY)
+        var at = frontWindowCenter() ?? CGPoint(x: exec.screen.midX, y: exec.screen.midY)
         var note = ""
-        if !target.isEmpty {
+        let folded = Direct.fold(target)
+        let generic = Self.subArea.firstMatch(in: folded, range: NSRange(folded.startIndex..., in: folded)) == nil
+        if !generic {
             // Scrolling is harmless: if the area is not found, scroll the middle of the screen instead of giving up.
             if case .success(let q) = await locate(target) { at = q } else { note = " (in the middle of the screen)" }
         }

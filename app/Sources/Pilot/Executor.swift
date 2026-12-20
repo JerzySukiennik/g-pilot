@@ -111,9 +111,14 @@ final class Executor {
             default: return (-1, 0)
             }
         }()
-        for _ in 0..<lines {
-            post(CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: v, wheel2: h, wheel3: 0))
-            try await pause(0.016)
+        // Up to 8 lines per wheel event: the same distance in a tenth of the events (90 single-line events with a pause
+        // each took about 1.6 s for a scroll of 30).
+        var left = lines
+        while left > 0 {
+            let n = Int32(min(8, left))
+            post(CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: v * n, wheel2: h * n, wheel3: 0))
+            left -= Int(n)
+            try await pause(0.012)
         }
     }
 

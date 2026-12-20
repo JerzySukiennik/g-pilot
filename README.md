@@ -157,3 +157,5 @@ Calendar by scrolling (Jurek: "czemu on nie może po prostu scrollować w dół?
 
 Also fixed: a `gpilot://` link that launched G-Pilot crashed it (`application(_:open:)` arrives before `applicationDidFinishLaunching`, implicitly unwrapped `pilot` was nil); links now wait until the app is set up.
 
+Faster scrolling (Jurek: "przyspiesz to przewijanie"): a scroll was ~5.5 s, of which ~2.5-3 s went to grounding the named area on the HP only to fall back to the middle, and ~1.6 s to 90 single-line wheel events. Now `scroll` grounds a target only for a part of a window (sidebar, list, panel, popup) and otherwise scrolls the centre of the front window (AX focused window), and sends up to 8 lines per wheel event. A direct scroll of 15 moves Calendar the same two weeks in 0.4 s instead of 1.4 s; a voice scroll step including the fresh frame back to Gemini takes ~1.0-1.2 s. With the rule to read the day numbers in the grid rather than the header, "Pokaż mi w Kalendarzu 30 stycznia" is one scroll of 30 in 1.2 s and stops with 30 January on screen.
+
