@@ -7,6 +7,8 @@ final class Brain {
     private let hp = NSHomeDirectory() + "/.claude/brain/bin/hp"
     private var tunnel: Process?
     private var serveStarted: Date?
+    /// Set after the first image went through the freshly started server.
+    var primed = false
 
     private var env: [String: String] {
         var e = ProcessInfo.processInfo.environment
@@ -68,14 +70,16 @@ final class Brain {
         if serveStarted.map({ Date().timeIntervalSince($0) > 150 }) ?? true {
             say("Uruchamiam model na HP")
             serveStarted = Date()
-            try await runHP(["run", "gpilot-serve", "--ram", "700",
-                             "powershell -NoProfile -ExecutionPolicy Bypass -File gpilot\\hp_server\\serve.ps1"])
+            primed = false
+            // `hp desktop` starts at once instead of waiting in the HP job queue behind long jobs; exit 3 means it already runs.
+            try await runHP(["desktop", "gpilot-serve", "--ram", "700",
+                             "powershell -NoProfile -ExecutionPolicy Bypass -File gpilot\\hp_server\\serve.ps1"], okCodes: [0, 3])
         }
         for _ in 0..<60 {
             try await Task.sleep(nanoseconds: 1_000_000_000)
             if await health() { return }
         }
-        throw PilotError.message("Model na HP nie wstał w 2 minuty. Kolejka na HP może być zajęta.")
+        throw PilotError.message("Model na HP nie wstał w 2 minuty. Może brakuje tam wolnej pamięci (hp status).")
     }
 
     private func startTunnel() throws {
@@ -91,7 +95,7 @@ final class Brain {
         tunnel = p
     }
 
-    private func runHP(_ args: [String]) async throws {
+    private func runHP(_ args: [String], okCodes: Set<Int32> = [0]) async throws {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: hp)
         p.arguments = args
@@ -106,7 +110,7 @@ final class Brain {
                 c.resume(returning: p.terminationStatus)
             }
         }
-        if code != 0 {
+        if !okCodes.contains(code) {
             let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             throw PilotError.message("HP: \(out.trimmingCharacters(in: .whitespacesAndNewlines))")
         }
@@ -123,16 +127,42 @@ final class Brain {
         let modelMs: Int
     }
 
-    func step(frame: Data, task: String, history: [String]) async throws -> Reply {
+    struct Point {
+        let x: Int
+        let y: Int
+        let raw: String
+        let modelMs: Int
+    }
+
+    /// What to do next, with the target named in words (no coordinates).
+    func decide(frame: Data, task: String, history: [String]) async throws -> Reply {
         let content: [[String: Any]] = [
             ["type": "text", "text": Protocol.userText(task: task, history: history)],
             ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + frame.base64EncodedString()]],
             ["type": "text", "text": "\n</observation>"]
         ]
+        let (text, ms) = try await complete(
+            messages: [["role": "system", "content": Protocol.decideSystem], ["role": "user", "content": content]],
+            schema: Protocol.decideSchemaJSON, maxTokens: 200)
+        return Reply(step: Protocol.parse(text), raw: text, modelMs: ms)
+    }
+
+    /// Where a target is on the frame, in [0, 1000] coordinates. Holo's own grounding format: about 14 tokens out.
+    func ground(frame: Data, target: String) async throws -> Point {
+        let content: [[String: Any]] = [
+            ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + frame.base64EncodedString()]],
+            ["type": "text", "text": Protocol.groundPrompt(target)]
+        ]
+        let (text, ms) = try await complete(messages: [["role": "user", "content": content]], schema: Protocol.pointSchemaJSON, maxTokens: 24)
+        guard let p = Protocol.parsePoint(text) else { throw PilotError.message("Model nie wskazał miejsca na ekranie.") }
+        return Point(x: p.0, y: p.1, raw: text, modelMs: ms)
+    }
+
+    private func complete(messages: [[String: Any]], schema: String, maxTokens: Int) async throws -> (String, Int) {
         let body: [String: Any] = [
-            "messages": [["role": "system", "content": Protocol.system], ["role": "user", "content": content]],
+            "messages": messages,
             "temperature": 0,
-            "max_tokens": 256,
+            "max_tokens": maxTokens,
             "response_format": ["type": "json_schema", "json_schema": ["name": "step", "schema": "__SCHEMA__"]],
             "chat_template_kwargs": ["enable_thinking": false],
             "cache_prompt": true
@@ -142,7 +172,8 @@ final class Brain {
         req.timeoutInterval = 40
         req.setValue("application/json", forHTTPHeaderField: "content-type")
         let json = String(decoding: try JSONSerialization.data(withJSONObject: body), as: UTF8.self)
-        req.httpBody = Data(json.replacingOccurrences(of: "\"__SCHEMA__\"", with: Protocol.schemaJSON).utf8)
+        // The schema goes in verbatim: JSONSerialization would reorder its keys and the model follows key order.
+        req.httpBody = Data(json.replacingOccurrences(of: "\"__SCHEMA__\"", with: schema).utf8)
         let data: Data
         do {
             (data, _) = try await URLSession.shared.data(for: req)
@@ -159,6 +190,6 @@ final class Brain {
         let text = ((obj["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])?["content"] as? String ?? ""
         let t = obj["timings"] as? [String: Any]
         let ms = Int(((t?["prompt_ms"] as? Double) ?? 0) + ((t?["predicted_ms"] as? Double) ?? 0))
-        return Reply(step: Protocol.parse(text), raw: text, modelMs: ms)
+        return (text, ms)
     }
 }

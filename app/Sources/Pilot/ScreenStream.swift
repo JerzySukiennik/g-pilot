@@ -44,7 +44,7 @@ final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
         let cfg = SCStreamConfiguration()
         cfg.width = frameWidth
         cfg.height = Int((Double(frameWidth) * Double(display.height) / Double(display.width)).rounded())
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 4)
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: 10)
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
         cfg.showsCursor = false
         cfg.queueDepth = 4
@@ -102,8 +102,9 @@ final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
         while lastChange <= start && Date() < first {
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
-        let last = Date().addingTimeInterval(1.5)
-        while Date() < last && Date().timeIntervalSince(lastChange) < 0.3 {
+        // The next step looks at the screen again anyway, so a busy screen (a streaming chat, a video) caps the wait.
+        let last = Date().addingTimeInterval(0.8)
+        while Date() < last && Date().timeIntervalSince(lastChange) < 0.25 {
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
         return lastChange > start

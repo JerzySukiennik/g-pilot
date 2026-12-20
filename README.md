@@ -29,7 +29,8 @@ Private, personal use. Code is public; data, recordings and weights are not.
 | | Goal | State |
 |---|---|---|
 | M0 | Measure latency and click accuracy of candidate students on the HP with real Mac screenshots | done: Holo-3.1-0.8B |
-| M1 | Pilot.app skeleton: screen stream → HP → actions, own cursor, takeover, safety pauses (off-the-shelf student) | done, live click test pending |
+| M1 | Pilot.app skeleton: screen stream → HP → actions, own cursor, takeover, safety pauses (off-the-shelf student) | done |
+| M1.5 | Speed: commands without the model, one-call fast path, decide + ground split, timings in every log | done, live-tested |
 | M2 | Live Polish voice, start acting mid-sentence; overlay drawing (teacher mode) | |
 | M3 | Background recorder (frames on change, input events, AX element under each click, password fields and excluded apps cut) + AX crawler | |
 | M4 | Teacher labelling on Kaggle, dataset build (PL + EN) | |
@@ -74,9 +75,44 @@ cd app && ./build.sh install      # → /Applications/G-Pilot.app (fun.gzowo.gpi
 - ⌃⌥Space opens the panel. Enter flies the task, ⌥Enter only shows where Pilot would click (marker moves, the mouse does not).
 - While flying: moving the mouse or pressing any key disengages the autopilot (`AP OFF`, resume from the panel), Esc twice or ⌃⌥Space stops.
 - URLs: `gpilot://run?task=…`, `gpilot://show?task=…`, `gpilot://stop`, `gpilot://access`.
-- HP link: the app runs `hp tunnel 8091`; if the model does not answer it queues `hp run gpilot-serve` (`tools/hp_server/serve.ps1`, upload with `hp put tools/hp_server stacja/gpilot/hp_server`), which stops itself after 10 idle minutes. Cold start ≈ 26 s, one step ≈ 1.6-2.4 s over the relay.
-- Loop: freshest frame (ScreenCaptureKit, 1280 px, Pilot's own windows excluded) → one step from the model (JSON schema sent verbatim, thought first, ≤ 240 chars) → safety check → action with a gliding cursor and tagged events → wait until the screen settles → history line with "(no visible change)" when nothing happened. Stops after 30 steps or when the same action changes nothing three times.
+- HP link: the app runs `hp tunnel 8091`; if the model does not answer it starts `hp desktop gpilot-serve` (`tools/hp_server/serve.ps1`, upload with `hp put tools/hp_server stacja/gpilot/hp_server`), which skips the HP job queue and stops itself after 10 idle minutes. Cold start ≈ 10-27 s; the first image after a start is spent on a throwaway call while the panel is open (`primeModel`).
+- Loop: freshest frame (ScreenCaptureKit, 1280 px, up to 10 fps, Pilot's own windows excluded) → one step (see M1.5) → safety check → action with a gliding cursor and tagged events → wait until the screen settles (at most 0.8 s after the first change) → history line with "(no visible change)" when nothing happened. Stops after 30 steps or when the same action changes nothing three times.
 - Safety: before a click on an element that sends, deletes or pays (model description plus the real AX element under the point), Enter in messengers and ⌘⌫, the panel asks `Nie / Pozwól`. Password fields stop the run; the user types the password.
 - Logs: `~/Library/Application Support/G-Pilot/runs/<time>/` (frames and `steps.jsonl`), private, future training data.
 - Look: `design/warianty.html` holds four working directions (A Autopilot is in the app; B Kreda, C Console, D Ślad).
 - Known limits of the off-the-shelf 0.8B: it does not open apps on its own (ignores the ⌘Space hint), misses some small menu bar icons, and its long thoughts cost 1-1.5 s per step. Distillation (M3-M5) is meant to fix exactly this.
+
+## M1.5: speed
+
+`tools/hp_speed/` measures output formats, llama.cpp builds and quantizations on the HP (next to Roblox) with the M0 screenshots, 29 tasks (26 single targets as commands, 3 agent tasks). It runs on Jurek's desktop session through `hp desktop` so it does not wait in the job queue:
+
+```
+hp put <staging>/gpilot-speed stacja/pliki/
+hp desktop --ram 700 gpilot-speed 'powershell -NoProfile -ExecutionPolicy Bypass -File pliki\gpilot-speed\speed.ps1 [labels...]'
+hp get stacja/pliki/gpilot-speed/wyniki <local>
+```
+
+Results (2026-12-20, RTX 3050 shared with Roblox, Holo-3.1-0.8B):
+
+| Format | Hits | Median (model only) | Output tokens |
+|---|---|---|---|
+| `app`: agent JSON with thought and coordinates (what M1 sent) | 16/29 | 1.95-2.14 s | 107 |
+| `short`: same, prompt asks for an 8-word thought (ignored by the model) | 15/29 | 2.27 s | 96 |
+| `nothought`: action with coordinates only | 13/29 | 1.46 s | 39 |
+| **`ground`: Holo's own grounding prompt, the command is the target** | **25/29** | **0.68-0.75 s** | 14 |
+| `decide` + `ground`: action and target in words, then ground the target | 18/29 | 2.54 s (both calls) | ~75 + 14 |
+| `decide` with the image first (to reuse the image prefix) | 20/29 | 2.2 s | prefix cache still 0 on the hybrid model |
+
+- Holo is far better at "where is X" than at writing coordinates inside an agent step: 25/29 vs 16/29, three times faster.
+- llama.cpp b13540 vs b13331, `-fa on`, Q8/Q6/Q4 weights and a Q8 vision projector all land within noise (0.72-0.75 s for `ground`): the time is the ~0.5 s prefill of the 1100-token frame, not decoding. The student stays Q8_0 on b13331.
+- The relay (Jurek away from home) adds 0.2-0.4 s per request; on home Wi-Fi it is a few ms.
+
+What the app does with that, in order:
+
+1. **Direct** (`Direct.swift`): commands that need no model run at once, the HP is not asked. "otwórz Kalkulator" (installed apps by English, localized and Polish names), "zamknij Safari" (polite quit), "zamknij okno" (⌘W), "naciśnij Enter / strzałkę w dół / cmd+c", "napisz „tekst”" (quoted text only), "przewiń w dół 5". Measured: 0-0.15 s.
+2. **Fast path** (`FastPath` in `Action.swift`): one-target commands ("kliknij przycisk 7", "otwórz menu Window", "kliknij dwa razy …", "kliknij prawym …") go straight to one `ground` call and finish after the click, no second call to confirm. Commands with a second instruction ("i potem", "then", a second verb) take the normal loop. Measured live over the relay: 1.2-1.6 s from command to click (model 0.65-0.75 s, network 0.2-0.35 s, glide 0.16-0.35 s), 5/5 hits (menu Window, Calculator 7 × 8 = 56).
+3. **Loop**: `decide` (thought ≤ 160 chars, action, target in words) then `ground` for every action that needs a point. More accurate than M1's coordinates, not faster: the off-the-shelf 0.8B still writes long thoughts and plans badly (live: "Otwórz Kalkulator" through the loop clicked Finder; through Direct it takes 0.15 s). Distillation (M3-M5) or a stronger planner is the fix.
+
+Every run log now has `path` (direct, fast or loop), `decide_*_ms`, `ground_*_ms`, `act_ms`, `settle_ms`, `step_ms` and `frame_kb`. Other fixes: the cursor glide is clock-driven (fixed sleep steps made a 0.32 s glide last 0.6 s), runs started by a `gpilot://` link wait until the user's app is back in front before the first frame (the first test saw G-Pilot's own menu bar), and a cancelled run can no longer write into the next one.
+
+Known risk of the fast path: grounding always returns a point, also when the target is not on the screen (then it clicks the closest-looking thing). A confidence check from token log-probabilities is the next step.

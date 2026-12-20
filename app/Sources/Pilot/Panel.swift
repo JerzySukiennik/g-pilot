@@ -87,7 +87,16 @@ final class PanelController: NSObject, NSWindowDelegate {
             default: self?.hideTask?.cancel()
             }
         }
+        // Remember the last app the user was in, also when a gpilot:// link activated G-Pilot before show() ran.
+        activation = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.bundleIdentifier != Bundle.main.bundleIdentifier else { return }
+            MainActor.assumeIsolated { self?.previousApp = app }
+        }
     }
+
+    private var activation: NSObjectProtocol?
 
     var isVisible: Bool { panel.isVisible }
 
@@ -297,6 +306,11 @@ struct PanelView: View {
                 .transition(.blurFade)
             Spacer(minLength: 8)
             if pilot.stepNo > 0 {
+                Text(String(format: "%.1f s", Double(pilot.lastMs) / 1000).replacingOccurrences(of: ".", with: ","))
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Palette.dim.opacity(0.75))
+                    .contentTransition(.numericText())
+                    .help("Ile trwał ostatni ruch modelu (z siecią)")
                 Text(String(format: "%02d", pilot.stepNo))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(Palette.dim)

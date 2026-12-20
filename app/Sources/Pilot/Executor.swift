@@ -6,7 +6,8 @@ import CoreGraphics
 final class Executor {
     static let tag: Int64 = 0x4750_4C54
 
-    var speed: Double = 1800
+    var speed: Double = 2400
+    var maxGlide: Double = 0.32
     var shouldAbort: () -> Bool = { false }
     var onMove: (CGPoint) -> Void = { _ in }
     var onClick: (CGPoint) -> Void = { _ in }
@@ -52,12 +53,13 @@ final class Executor {
         let dx = p.x - a.x, dy = p.y - a.y
         let d = hypot(dx, dy)
         if d < 1 { onMove(p); return }
-        let duration = min(0.75, max(0.14, d / speed))
-        let steps = max(3, Int(duration * 90))
+        let duration = min(maxGlide, max(0.08, d / speed))
         let bend = min(60, d * 0.08)
         let c = CGPoint(x: (a.x + p.x) / 2 - dy / d * bend, y: (a.y + p.y) / 2 + dx / d * bend)
-        for i in 1...steps {
-            let t = Double(i) / Double(steps)
+        // Driven by the clock, not by a step count: Task.sleep overshoots, so fixed steps made a 0.32 s glide last 0.6 s.
+        let start = Date()
+        while true {
+            let t = min(1, Date().timeIntervalSince(start) / duration)
             let e = t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
             let u = 1 - e
             let q = CGPoint(x: u * u * a.x + 2 * u * e * c.x + e * e * p.x,
@@ -65,7 +67,8 @@ final class Executor {
             post(CGEvent(mouseEventSource: source, mouseType: dragging ? .leftMouseDragged : .mouseMoved,
                          mouseCursorPosition: q, mouseButton: .left))
             onMove(q)
-            try await pause(duration / Double(steps))
+            if t >= 1 { break }
+            try await pause(0.008)
         }
     }
 
@@ -156,7 +159,7 @@ final class Executor {
         try await pause(0.03)
     }
 
-    static let keyCodes: [String: CGKeyCode] = {
+    nonisolated static let keyCodes: [String: CGKeyCode] = {
         var m: [String: CGKeyCode] = [
             "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
             "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,

@@ -10,7 +10,9 @@ final class Pilot: ObservableObject {
 
     enum Speed: String, CaseIterable {
         case slow = "Wolno", normal = "Normalnie", fast = "Szybko"
-        var pointsPerSecond: Double { self == .slow ? 900 : self == .normal ? 1800 : 3600 }
+        var pointsPerSecond: Double { self == .slow ? 900 : self == .normal ? 2400 : 4800 }
+        /// Longest cursor glide in seconds; the glide is shown to the user, so it is the one deliberate delay per click.
+        var maxGlide: Double { self == .slow ? 0.75 : self == .normal ? 0.32 : 0.16 }
     }
 
     @Published var phase: Phase = .idle
@@ -26,6 +28,7 @@ final class Pilot: ObservableObject {
         didSet {
             UserDefaults.standard.set(speed.rawValue, forKey: "speed")
             exec.speed = speed.pointsPerSecond
+            exec.maxGlide = speed.maxGlide
         }
     }
 
@@ -52,6 +55,7 @@ final class Pilot: ObservableObject {
 
     init() {
         exec.speed = speed.pointsPerSecond
+        exec.maxGlide = speed.maxGlide
         exec.shouldAbort = { [weak self] in self?.engaged != true }
         exec.onMove = { [weak self] p in self?.marker.move(to: p) }
         exec.onClick = { [weak self] _ in self?.marker.capture() }
@@ -92,7 +96,30 @@ final class Pilot: ObservableObject {
         guard hasAccess, !busy else { return }
         Task {
             if await !brain.health() { try? await brain.ensure { _ in } }
+            await primeModel()
         }
+    }
+
+    /// The first image after the server starts takes about twice as long (GPU kernels warm up), so spend it on a
+    /// throwaway grounding call while the user is still typing.
+    private func primeModel() async {
+        guard !brain.primed, await brain.health() else { return }
+        let owned = !screen.isRunning
+        do {
+            try await screen.start()
+            if let frame = screen.jpeg() { _ = try await brain.ground(frame: frame, target: "the menu bar"); brain.primed = true }
+        } catch {}
+        if owned && !busy { screen.stop() }
+    }
+
+    /// A gpilot:// link activates G-Pilot itself; wait until the user's app is in front again and a fresh frame shows it.
+    private func waitForUserApp() async {
+        let me = Bundle.main.bundleIdentifier
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == me else { return }
+        for _ in 0..<25 where NSWorkspace.shared.frontmostApplication?.bundleIdentifier == me {
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+        if screen.isRunning { _ = await screen.settle(since: Date(), expect: 0.5) }
     }
 
     func coolDown() {
@@ -108,7 +135,56 @@ final class Pilot: ObservableObject {
         thought = ""
         target = ""
         log = RunLog(task: t)
+        if let cmd = Direct.match(t) {
+            loop?.cancel()
+            loop = Task { await direct(cmd) }
+            return
+        }
         fly()
+    }
+
+    /// Commands that need no model: done in a fraction of a second, the HP is not asked at all.
+    private func direct(_ cmd: Direct.Command) async {
+        let t0 = Date()
+        engaged = true
+        phase = .acting
+        mode = "DIRECT"
+        target = cmd.label
+        stepNo = 1
+        await waitForUserApp()
+        do {
+            if let a = cmd.action {
+                let check = Safety.check(a, at: nil)
+                if check.risk == .password { land(); phase = .paused(check.label); return }
+                if check.risk != .none {
+                    mode = "HOLD"
+                    phase = .confirming(check.label)
+                    let ok = await withCheckedContinuation { c in confirmation = c }
+                    guard ok, !Task.isCancelled else { land(); phase = .done("Nie zrobiłem tego."); return }
+                    phase = .acting
+                }
+            }
+            switch cmd {
+            case .open(let url, _):
+                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            case .quit(let app, _):
+                app.terminate()
+            case .key(let c):
+                try await exec.key(c)
+            case .write(let text):
+                try await exec.type(text)
+            case .scroll(let d, let n):
+                let r = exec.screen
+                try await exec.scroll(at: CGPoint(x: r.midX, y: r.midY), direction: d, amount: n)
+            }
+            lastMs = ms(t0, Date())
+            log?.write(["step": 1, "path": "direct", "action": cmd.label, "step_ms": lastMs])
+            land()
+            phase = .done("\(cmd.label). \(String(format: "%.1f", Double(lastMs) / 1000)) s")
+        } catch {
+            land()
+            phase = .failed((error as? PilotError)?.text ?? error.localizedDescription)
+        }
     }
 
     func show(_ text: String) {
@@ -119,8 +195,12 @@ final class Pilot: ObservableObject {
         thought = ""
         target = ""
         log = RunLog(task: "[show] " + t)
-        phase = .connecting("Łączę się z HP")
         loop?.cancel()
+        if let cmd = Direct.match(t) {
+            phase = .done("Zrobiłbym od razu, bez modelu: \(cmd.label).")
+            return
+        }
+        phase = .connecting("Łączę się z HP")
         loop = Task { await preview() }
     }
 
@@ -129,19 +209,17 @@ final class Pilot: ObservableObject {
             phase = .connecting("Łączę się z HP")
             try await brain.ensure { [weak self] s in Task { @MainActor in self?.phase = .connecting(s) } }
             try await screen.start()
+            await waitForUserApp()
             phase = .thinking
             mode = "THINK"
             guard let frame = screen.jpeg() else { throw PilotError.message("Nie mam obrazu ekranu.") }
             let t0 = Date()
-            let reply = try await brain.step(frame: frame, task: task, history: [])
-            lastMs = Int(Date().timeIntervalSince(t0) * 1000)
-            log?.frame(1, frame)
-            log?.write(["step": 1, "raw": reply.raw, "model_ms": reply.modelMs, "round_ms": lastMs, "mode": "show"])
-            guard let step = reply.step else { throw PilotError.message("Model odpowiedział nie na temat.") }
+            let step = try await plan(frame: frame, history: [], number: 1, show: true)
+            lastMs = ms(t0, Date())
             thought = step.thought
             mode = step.action.mode
             target = step.action.target
-            if let p = step.action.point {
+            if let p = step.action.point, !step.action.needsPoint {
                 let from = exec.current()
                 marker.show(at: from)
                 await marker.glide(from: from, to: exec.point(p.0, p.1), speed: speed.pointsPerSecond)
@@ -165,6 +243,55 @@ final class Pilot: ObservableObject {
             screen.stop()
             phase = .failed(error.localizedDescription)
         }
+    }
+
+    /// One step from the model: the fast path grounds a one-target command directly (first step only);
+    /// otherwise decide names the action and its target, and ground places the target on the frame.
+    private func plan(frame: Data, history: [String], number: Int, show: Bool = false) async throws -> Step {
+        var entry: [String: Any] = ["step": number, "frame_kb": frame.count / 1024]
+        if show { entry["mode"] = "show" }
+        defer { log?.frame(number, frame); log?.write(entry) }
+        if number == 1, let fast = FastPath.match(task) {
+            mode = "FIND"
+            let t0 = Date()
+            let p = try await brain.ground(frame: frame, target: fast.target)
+            entry["path"] = "fast"
+            entry["ground_raw"] = p.raw
+            entry["ground_model_ms"] = p.modelMs
+            entry["ground_round_ms"] = ms(t0, Date())
+            let action: Action = fast.kind == .double ? .doubleClick(element: task, x: p.x, y: p.y)
+                : fast.kind == .right ? .rightClick(element: task, x: p.x, y: p.y)
+                : .click(element: task, x: p.x, y: p.y)
+            entry["action"] = action.summary
+            return Step(thought: "", action: action)
+        }
+        let t0 = Date()
+        let reply = try await brain.decide(frame: frame, task: task, history: history)
+        entry["raw"] = reply.raw
+        entry["decide_model_ms"] = reply.modelMs
+        entry["decide_round_ms"] = ms(t0, Date())
+        guard var step = reply.step else {
+            entry["error"] = "parse"
+            throw PilotError.message("Model odpowiedział nie na temat.")
+        }
+        thought = step.thought
+        mode = "FIND"
+        target = step.action.element
+        if step.action.needsPoint {
+            let t1 = Date()
+            let p = try await brain.ground(frame: frame, target: step.action.element)
+            step.action = step.action.placed(p.x, p.y)
+            entry["ground_raw"] = p.raw
+            entry["ground_model_ms"] = p.modelMs
+            entry["ground_round_ms"] = ms(t1, Date())
+        }
+        if case .drag = step.action, !step.toElement.isEmpty {
+            let p = try await brain.ground(frame: frame, target: step.toElement)
+            step.action = step.action.dropped(at: p.x, p.y)
+        }
+        entry["thought"] = step.thought
+        entry["action"] = step.action.summary
+        return step
     }
 
     func resume() {
@@ -225,6 +352,7 @@ final class Pilot: ObservableObject {
             phase = .connecting("Łączę się z HP")
             try await brain.ensure { [weak self] s in Task { @MainActor in self?.phase = .connecting(s) } }
             try await screen.start()
+            await waitForUserApp()
             try Task.checkCancellation()
             takeover.start()
             marker.show(at: exec.current())
@@ -234,25 +362,19 @@ final class Pilot: ObservableObject {
                 try Task.checkCancellation()
                 phase = .thinking
                 mode = "THINK"
+                let tStep = Date()
                 guard let frame = screen.jpeg() else { throw PilotError.message("Nie mam obrazu ekranu.") }
-                let t0 = Date()
-                let reply = try await brain.step(frame: frame, task: task, history: history)
+                let fast = stepNo == 0 && FastPath.match(task) != nil
+                let step = try await plan(frame: frame, history: history, number: stepNo + 1)
                 try Task.checkCancellation()
                 guard engaged else { return }
                 stepNo += 1
-                lastMs = Int(Date().timeIntervalSince(t0) * 1000)
-                log?.frame(stepNo, frame)
-                guard let step = reply.step else {
-                    log?.write(["step": stepNo, "raw": reply.raw, "error": "parse"])
-                    throw PilotError.message("Model odpowiedział nie na temat.")
-                }
+                lastMs = ms(tStep, Date())
                 thought = step.thought
                 mode = step.action.mode
                 target = step.action.target
                 let at = step.action.point.map { exec.point($0.0, $0.1) }
                 let check = Safety.check(step.action, at: at)
-                log?.write(["step": stepNo, "thought": step.thought, "action": step.action.summary, "raw": reply.raw,
-                            "model_ms": reply.modelMs, "round_ms": lastMs, "risk": "\(check.risk)"])
                 if case .answer(let text) = step.action {
                     land()
                     phase = .done(text.isEmpty ? "Gotowe." : text)
@@ -278,18 +400,32 @@ final class Pilot: ObservableObject {
                 }
                 phase = .acting
                 if let at { avoid(at) }
-                let acted = Date()
+                let tAct = Date()
                 try await perform(step.action)
+                let acted = Date()
+                try Task.checkCancellation()
+                if fast {
+                    // One-target command: the click was the whole task, no second model call to confirm it.
+                    log?.write(["step": stepNo, "act_ms": ms(tAct, acted), "step_ms": ms(tStep, acted), "risk": "\(check.risk)"])
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    land()
+                    phase = .done("Gotowe: \(task) (\(String(format: "%.1f", Double(ms(tStep, acted)) / 1000)) s)")
+                    return
+                }
                 let expect: TimeInterval = {
                     switch step.action {
-                    case .key, .doubleClick: return 2.5
-                    case .write(_, let enter): return enter ? 2.5 : 0.5
+                    case .key, .doubleClick: return 2.0
+                    case .write(_, let enter): return enter ? 2.0 : 0.4
                     case .wait: return 2.0
-                    case .scroll: return 0.8
-                    default: return 1.2
+                    case .scroll: return 0.6
+                    default: return 1.0
                     }
                 }()
                 let changed = await screen.settle(since: acted, expect: expect)
+                try Task.checkCancellation()
+                guard engaged else { return }
+                log?.write(["step": stepNo, "act_ms": ms(tAct, acted), "settle_ms": ms(acted, Date()), "step_ms": ms(tStep, Date()),
+                            "changed": changed, "risk": "\(check.risk)"])
                 let line = step.action.summary + (changed ? "" : " (no visible change)")
                 repeats = (line == previous && !changed) ? repeats + 1 : 0
                 previous = line
@@ -329,6 +465,8 @@ final class Pilot: ObservableObject {
         case .answer: break
         }
     }
+
+    private func ms(_ a: Date, _ b: Date) -> Int { Int(b.timeIntervalSince(a) * 1000) }
 
     func quit() {
         loop?.cancel()
