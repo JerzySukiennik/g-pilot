@@ -68,7 +68,8 @@ final class Voice: ObservableObject {
             }
         }
         on = true
-        board.listening = true
+        connecting = true
+        board.listening = withMic || forwarding
         board.heard = ""
         lastActivity = Date()
         if resume == nil { vlog = RunLog(task: "[voice]") }
@@ -82,6 +83,7 @@ final class Voice: ObservableObject {
                 l.onCalls = { [weak self] calls in Task { @MainActor in self?.enqueue(calls) } }
                 l.onHeard = { [weak self] t in Task { @MainActor in self?.heard(t) } }
                 l.onClosed = { [weak self] why in Task { @MainActor in self?.closed(why) } }
+                l.onTurnComplete = { [weak self] in Task { @MainActor in self?.turnDone() } }
                 do {
                     try await l.connect(key: key, setup: Self.setup(model: model, resume: resume))
                     connected = l
@@ -92,6 +94,7 @@ final class Voice: ObservableObject {
             }
             guard let l = connected else { throw lastError ?? PilotError.message("Gemini Live nie odpowiada.") }
             live = l
+            connecting = false
             if resume == nil {
                 let f = DateFormatter()
                 f.locale = Locale(identifier: "pl_PL")
@@ -105,6 +108,7 @@ final class Voice: ObservableObject {
             pumpFrames()
             restarts = 0
         } catch {
+            connecting = false
             stop()
             say((error as? PilotError)?.text ?? error.localizedDescription)
         }
@@ -120,18 +124,32 @@ final class Voice: ObservableObject {
 
     private func heardAudio(_ pcm: Data, level: Float) {
         board.level = forwarding ? level : 0  // the pill's bars follow the voice only while it is being sent
-        if forwarding, let live { live.audio(pcm) } else if mic.running {
+        if forwarding, let live { live.audio(pcm); sentInHold += 1 } else if mic.running {
             pending.append(pcm)
             if pending.count > 100 { pending.removeFirst(pending.count - 100) }  // 10 s at most
         }
     }
 
+    /// Counts holds, so a release's delayed clean-up never stops the microphone of the next hold.
+    private var holdNo = 0
+    private var connecting = false
+    private var sentInHold = 0
+
     /// ⌃⌥ went down: microphone on at once (nothing is sent yet), session connecting in the background.
     func pressed() {
+        holdNo += 1
         pending = []
         if !mic.running {
             mic.onChunk = { [weak self] pcm, level in Task { @MainActor in self?.heardAudio(pcm, level: level) } }
-            try? mic.start()
+            do { try mic.start() } catch { vlog?.write(["mic_error": error.localizedDescription]) }
+        }
+        // A session can look alive while its socket is gone (it closed on its own); then audio went nowhere.
+        if on && live?.isOpen != true && !connecting {
+            vlog?.write(["live_dead_on_press": true])
+            frames?.cancel()
+            live?.close()
+            live = nil
+            on = false
         }
         if !on { holdSession = true; Task { await start(mic: false) } }
     }
@@ -144,20 +162,53 @@ final class Voice: ObservableObject {
         board.setDrawing(true)
         newUtterance()
         forwarding = true
-        if let live { pending.forEach { live.audio($0) }; pending = [] }
+        sentInHold = 0
+        if let live { pending.forEach { live.audio($0) }; sentInHold += pending.count; pending = [] }
+        vlog?.write(["hold": "start", "live_open": live?.isOpen ?? false, "mic": mic.running])
     }
 
     /// Let go: a short tail so the last word arrives, then end of audio; drawing off, ink stays for the agent to see.
     func released() {
         board.setDrawing(false)
+        let mine = holdNo
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 300_000_000)
-            guard let self else { return }
+            guard let self, self.holdNo == mine else { return }
+            self.vlog?.write(["hold": "end", "chunks_sent": self.sentInHold, "live_open": self.live?.isOpen ?? false])
             self.forwarding = false
+            // Dots only when something was actually said (silence or a quick tap leaves no pill behind).
+            if !self.utterance.trimmingCharacters(in: .whitespaces).isEmpty { self.startWorking() }
             self.live?.send(["realtimeInput": ["audioStreamEnd": true]])
             self.mic.stop()
             self.pending = []
             self.board.listening = false
+        }
+    }
+
+    /// After the key is released the pill stays (dots) while the agent finishes; it goes when the model ends its turn
+    /// with no tool running, or after 25 s with no sign of work, so it can never hang on the screen.
+    private var workTimer: Task<Void, Never>?
+
+    private func startWorking() {
+        board.working = true
+        workTimer?.cancel()
+        workTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.board.working = false
+        }
+    }
+
+    private func turnDone() {
+        Task { [weak self] in
+            // A tool batch may still be finishing; wait for it, then let the pill go if the key is not held again.
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard let self, !self.forwarding else { return }
+            await self.tools?.value
+            if self.board.busy.isEmpty {
+                self.workTimer?.cancel()
+                self.board.working = false
+            }
         }
     }
 
@@ -180,6 +231,8 @@ final class Voice: ObservableObject {
         live?.close()
         live = nil
         board.listening = false
+        board.working = false
+        workTimer?.cancel()
         board.busy = ""
         board.heard = ""
         heardLine = ""
@@ -188,6 +241,7 @@ final class Voice: ObservableObject {
     }
 
     private func closed(_ why: String) {
+        vlog?.write(["live_closed": why])
         guard on else { return }
         // Live sessions end on their own after a while (goAway); pick up where we were with the resumption handle.
         if restarts < 3, let handle = live?.resumeHandle {
@@ -196,7 +250,7 @@ final class Voice: ObservableObject {
             Task { await start(resume: handle) }
         } else {
             stop()
-            say("Rozmowa z Gemini się skończyła (\(why)). ⌃⌥V zaczyna nową.")
+            say("Rozmowa z Gemini się skończyła (\(why)). Przytrzymaj ⌃⌥, żeby zacząć od nowa.")
         }
     }
 
@@ -208,6 +262,7 @@ final class Voice: ObservableObject {
         if Date().timeIntervalSince(lastHeardAt) > 1.5 { newUtterance() }
         lastHeardAt = Date()
         utterance += t
+        if !forwarding && board.listening == false { startWorking() }  // the transcript of the last words came after the release
         heardLine = String((heardLine + t).suffix(160))
         board.heard = heardLine.trimmingCharacters(in: .whitespaces)
     }
@@ -255,6 +310,7 @@ final class Voice: ObservableObject {
 
     private func enqueue(_ calls: [Live.Call]) {
         lastActivity = Date()
+        if !forwarding { startWorking() }
         let previous = tools
         tools = Task { [weak self] in
             await previous?.value

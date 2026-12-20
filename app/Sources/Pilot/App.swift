@@ -56,7 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Hold ⌃⌥: talk and mark with the mouse, let go to finish (replaces ⌃⌥V and ⌃⌥D).
         let h = HoldKey()
         h.onPress = { [weak self] in self?.voice.pressed() }
-        h.onHold = { [weak self] in self?.voice.held() }
+        h.onHold = { [weak self] in
+            // The pill takes the panel's place at the bottom while Jurek talks (look E hides it under the panel).
+            if self?.panel.isVisible == true { self?.panel.hide() }
+            self?.voice.held()
+        }
         h.onRelease = { [weak self] in self?.voice.released() }
         h.onCancel = { [weak self] in self?.voice.cancelled() }
         hold = h

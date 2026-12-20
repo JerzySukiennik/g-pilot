@@ -163,3 +163,7 @@ One gesture (Jurek: "wszystko ma być robione Control Option… przytrzymuję, m
 
 State: hold-to-talk works (Jurek's own hold at 18:09 was heard and answered). Drawing during the hold does not show ink yet in a synthetic test (CGEvent ⌃⌥ + drag); not debugged further yet.
 
+Hold gesture fixes (Jurek: "jak robię control option, włącza się rysowanie, a nie mogę mówić… nie widać, czy słucha"):
+- A voice session could look alive after its socket had closed (it had been started by a typed test), so held audio went nowhere. Every press now checks `Live.isOpen` and reconnects when needed; a release's delayed clean-up no longer stops the microphone of the next hold; every hold is logged (`hold` start/end, `chunks_sent`, `live_open`, `live_closed` reasons). Two holds in a row: 10 and 20 chunks sent, socket open.
+- The pill: while ⌃⌥ is held it shows the voice bars plus a pink dot (drawing on); after the release it stays with still dots while the agent works (from the release, or the last transcript arriving after it, until the model ends its turn with no tool running; at most 15 s with no sign of work) and then goes. Holding ⌃⌥ hides the panel, because look E hides the pill under it.
+

@@ -46,6 +46,8 @@ final class Board: ObservableObject {
     @Published var listening = false { didSet { LookState.shared.listening = listening; refresh() } }
     @Published var heard = ""
     @Published var busy = ""
+    /// The agent is still acting on what it heard (after ⌃⌥ was released): the pill stays, with dots instead of bars.
+    @Published var working = false { didSet { refresh() } }
     @Published private(set) var drawing = false
     private var counter = 0
     private lazy var window = BoardWindow(board: self)
@@ -276,7 +278,7 @@ final class Board: ObservableObject {
     // MARK: window
 
     private func refresh() {
-        let visible = listening || drawing || !blocks.isEmpty || !marks.isEmpty || !strokes.isEmpty || !busy.isEmpty
+        let visible = listening || drawing || working || !blocks.isEmpty || !marks.isEmpty || !strokes.isEmpty || !busy.isEmpty
         window.setVisible(visible)
     }
 }
@@ -373,19 +375,26 @@ private struct Pill: View {
     let hidden: Bool
 
     var body: some View {
-        let visible = !hidden && (board.listening || board.drawing || !board.busy.isEmpty)
+        let visible = !hidden && (board.listening || board.drawing || board.working || !board.busy.isEmpty)
         let screen = NSScreen.screens.first
         let dock = (screen?.visibleFrame.minY ?? 0) - (screen?.frame.minY ?? 0)
         ZStack {
             if visible {
                 Capsule30 {
-                    if board.drawing {
+                    // While ⌃⌥ is held Jurek talks and can draw at the same time: the bars show he is heard,
+                    // a pink dot beside them that drawing is on. Drawing alone (menu) keeps the word.
+                    if board.listening {
+                        HStack(spacing: 6) {
+                            VoiceBars(live: true)
+                            if board.drawing { Circle().fill(Look.user).frame(width: 7, height: 7) }
+                        }
+                    } else if board.drawing {
                         HStack(spacing: 7) {
                             Circle().fill(Look.user).frame(width: 8, height: 8)
                             Text("Rysujesz").font(Look.font(13)).foregroundStyle(.white)
                         }
                     } else {
-                        VoiceBars(live: board.listening)
+                        VoiceBars(live: false)
                     }
                 }
                 .transition(.opacity.combined(with: .offset(y: 8)))

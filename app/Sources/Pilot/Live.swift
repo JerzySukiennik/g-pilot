@@ -15,6 +15,7 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     var onCancel: (([String]) -> Void)?
     var onHeard: ((String) -> Void)?
     var onClosed: ((String) -> Void)?
+    var onTurnComplete: (() -> Void)?
 
     private var task: URLSessionWebSocketTask?
     private var session: URLSession?
@@ -22,6 +23,12 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
     private var ready: CheckedContinuation<Void, Error>?
     private var closed = false
     private(set) var resumeHandle: String?
+
+    /// False once the socket closed for any reason (goAway, network, server error).
+    var isOpen: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !closed && task != nil
+    }
 
     func connect(key: String, setup: [String: Any]) async throws {
         var req = URLRequest(url: Self.endpoint)
@@ -111,6 +118,7 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
             if !calls.isEmpty { onCalls?(calls) }
         }
         if let c = m["toolCallCancellation"] as? [String: Any], let ids = c["ids"] as? [String] { onCancel?(ids) }
+        if let sc = m["serverContent"] as? [String: Any], (sc["turnComplete"] as? Bool) == true { onTurnComplete?() }
         if let sc = m["serverContent"] as? [String: Any], let it = sc["inputTranscription"] as? [String: Any],
            let t = it["text"] as? String, !t.isEmpty {
             onHeard?(t)

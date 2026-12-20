@@ -1,6 +1,9 @@
 // G-Pilot: the one gesture. Hold ⌃⌥ to talk and to mark things on the screen with the mouse; let go to finish.
 // ⌃⌥ together with any other key (⌃⌥Space, other apps' ⌃⌥ shortcuts) is a shortcut, not a hold, and is ignored.
 import AppKit
+import os
+
+private let holdLog = Logger(subsystem: "fun.gzowo.gpilot", category: "hold")
 
 @MainActor
 final class HoldKey {
@@ -31,6 +34,7 @@ final class HoldKey {
     private func changed(_ f: NSEvent.ModifierFlags) {
         let m = f.intersection(.deviceIndependentFlagsMask)
         let both = m.contains(.control) && m.contains(.option) && !m.contains(.command) && !m.contains(.shift)
+        holdLog.notice("flags \(m.rawValue, privacy: .public) both=\(both, privacy: .public) down=\(self.down, privacy: .public) holding=\(self.holding, privacy: .public)")
         if both && !down {
             down = true
             onPress()
