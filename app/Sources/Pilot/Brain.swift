@@ -134,6 +134,26 @@ final class Brain {
         let modelMs: Int
     }
 
+    /// Probability that the spot the grounding picked really is the target: a yes/no question about a 360×220 crop
+    /// around the point with a red ring at its centre. Measured (tools/hp_speed/verify.py): real targets median 0.70,
+    /// targets that are not on the screen median 0.35 (p90 0.46), so below `Brain.sure` the click is refused.
+    static let sure = 0.5
+
+    func verify(frame: Data, x: Int, y: Int, target: String) async throws -> (p: Double, ms: Int) {
+        guard let crop = Crop.ring(frame: frame, x: x, y: y) else { return (1, 0) }
+        let q = "The red circle marks the spot where a click would land. Is the element inside the red circle this target: \(target)? " +
+            "Answer yes only if that exact element is inside the circle."
+        let content: [[String: Any]] = [
+            ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + crop.base64EncodedString()]],
+            ["type": "text", "text": q]
+        ]
+        let (text, ms, probs) = try await complete(messages: [["role": "user", "content": content]],
+                                                   schema: #"{"type":"object","properties":{"answer":{"enum":["yes","no"]}},"required":["answer"]}"#,
+                                                   maxTokens: 8, logprobs: true)
+        if let (y, n) = probs { return (y / max(y + n, 1e-9), ms) }
+        return (text.contains("yes") ? 1 : 0, ms)
+    }
+
     /// What to do next, with the target named in words (no coordinates).
     func decide(frame: Data, task: String, history: [String]) async throws -> Reply {
         let content: [[String: Any]] = [
@@ -141,7 +161,7 @@ final class Brain {
             ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + frame.base64EncodedString()]],
             ["type": "text", "text": "\n</observation>"]
         ]
-        let (text, ms) = try await complete(
+        let (text, ms, _) = try await complete(
             messages: [["role": "system", "content": Protocol.decideSystem], ["role": "user", "content": content]],
             schema: Protocol.decideSchemaJSON, maxTokens: 200)
         return Reply(step: Protocol.parse(text), raw: text, modelMs: ms)
@@ -153,7 +173,7 @@ final class Brain {
             ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + frame.base64EncodedString()]],
             ["type": "text", "text": Protocol.groundPrompt(target)]
         ]
-        let (text, ms) = try await complete(messages: [["role": "user", "content": content]], schema: Protocol.pointSchemaJSON, maxTokens: 24)
+        let (text, ms, _) = try await complete(messages: [["role": "user", "content": content]], schema: Protocol.pointSchemaJSON, maxTokens: 24)
         guard let p = Protocol.parsePoint(text) else { throw PilotError.message("Model nie wskazał miejsca na ekranie.") }
         return Point(x: p.0, y: p.1, raw: text, modelMs: ms)
     }
@@ -170,8 +190,10 @@ final class Brain {
         _ = try? await URLSession.shared.data(for: req)
     }
 
-    private func complete(messages: [[String: Any]], schema: String, maxTokens: Int) async throws -> (String, Int) {
-        let body: [String: Any] = [
+    /// Returns the text, model milliseconds and, with `logprobs`, the probabilities of "yes" and "no" at the answer token.
+    private func complete(messages: [[String: Any]], schema: String, maxTokens: Int,
+                          logprobs: Bool = false) async throws -> (String, Int, (Double, Double)?) {
+        var body: [String: Any] = [
             "messages": messages,
             "temperature": 0,
             "max_tokens": maxTokens,
@@ -179,6 +201,7 @@ final class Brain {
             "chat_template_kwargs": ["enable_thinking": false],
             "cache_prompt": true
         ]
+        if logprobs { body["logprobs"] = true; body["top_logprobs"] = 5 }
         var req = URLRequest(url: base.appendingPathComponent("v1/chat/completions"))
         req.httpMethod = "POST"
         req.timeoutInterval = 40
@@ -202,6 +225,19 @@ final class Brain {
         let text = ((obj["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any])?["content"] as? String ?? ""
         let t = obj["timings"] as? [String: Any]
         let ms = Int(((t?["prompt_ms"] as? Double) ?? 0) + ((t?["predicted_ms"] as? Double) ?? 0))
-        return (text, ms)
+        var yesNo: (Double, Double)?
+        let tokens = (((obj["choices"] as? [[String: Any]])?.first?["logprobs"] as? [String: Any])?["content"] as? [[String: Any]]) ?? []
+        for tok in tokens {
+            var top: [String: Double] = [:]
+            for alt in (tok["top_logprobs"] as? [[String: Any]]) ?? [] {
+                let key = ((alt["token"] as? String) ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
+                if let lp = alt["logprob"] as? Double { top[key] = max(top[key] ?? -100, lp) }
+            }
+            if top["yes"] != nil || top["no"] != nil {
+                yesNo = (exp(top["yes"] ?? -30), exp(top["no"] ?? -30))
+                break
+            }
+        }
+        return (text, ms, yesNo)
     }
 }

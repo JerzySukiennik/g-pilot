@@ -4,11 +4,14 @@ import Foundation
 enum PilotError: Error {
     case aborted
     case message(String)
+    /// The model pointed somewhere, but the check on that spot says the target is not there.
+    case notFound(String)
 
     var text: String {
         switch self {
         case .aborted: return "Zatrzymane."
         case .message(let m): return m
+        case .notFound(let t): return "Nie widzę na ekranie: „\(t)”. Powiedz inaczej albo pokaż, gdzie to jest."
         }
     }
 }
@@ -106,6 +109,8 @@ struct Step {
     var action: Action
     /// Drop target of a drag, grounded separately.
     var toElement: String = ""
+    /// Set when the target the model named could not be confirmed on the screen; the step does nothing.
+    var missing: String = ""
 }
 
 /// Two calls per step, both to the same small model on the HP:

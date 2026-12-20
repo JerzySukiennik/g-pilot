@@ -274,6 +274,11 @@ final class Pilot: ObservableObject {
             entry["ground_raw"] = p.raw
             entry["ground_model_ms"] = p.modelMs
             entry["ground_round_ms"] = ms(t0, Date())
+            let t1 = Date()
+            let v = try await brain.verify(frame: frame, x: p.x, y: p.y, target: fast.target)
+            entry["verify_p"] = (v.p * 1000).rounded() / 1000
+            entry["verify_round_ms"] = ms(t1, Date())
+            if v.p < Brain.sure { entry["refused"] = true; throw PilotError.notFound(fast.target) }
             let action: Action = fast.kind == .double ? .doubleClick(element: task, x: p.x, y: p.y)
                 : fast.kind == .right ? .rightClick(element: task, x: p.x, y: p.y)
                 : .click(element: task, x: p.x, y: p.y)
@@ -299,6 +304,16 @@ final class Pilot: ObservableObject {
             entry["ground_raw"] = p.raw
             entry["ground_model_ms"] = p.modelMs
             entry["ground_round_ms"] = ms(t1, Date())
+            let t2 = Date()
+            let v = try await brain.verify(frame: frame, x: p.x, y: p.y, target: step.action.element)
+            entry["verify_p"] = (v.p * 1000).rounded() / 1000
+            entry["verify_round_ms"] = ms(t2, Date())
+            if v.p < Brain.sure {
+                // Not there: the loop records it and lets the model try something else instead of clicking blindly.
+                entry["refused"] = true
+                entry["thought"] = step.thought
+                return Step(thought: step.thought, action: .wait, toElement: "", missing: step.action.element)
+            }
         }
         if case .drag = step.action, !step.toElement.isEmpty {
             let p = try await brain.ground(frame: frame, target: step.toElement)
@@ -388,6 +403,20 @@ final class Pilot: ObservableObject {
                 stepNo += 1
                 lastMs = ms(tStep, Date())
                 thought = step.thought
+                if !step.missing.isEmpty {
+                    // The check said the named target is not on the screen: no click, tell the model, count it as circling.
+                    mode = "MISS"
+                    target = step.missing
+                    let seen = targets.suffix(4).filter { $0 == step.missing }.count
+                    targets.append(step.missing)
+                    history.append("looked for \"\(step.missing)\" but it is not on the screen")
+                    if seen >= 1 {
+                        land()
+                        phase = .done("Nie widzę na ekranie: „\(step.missing)”. Przerwałem, żeby nie klikać na ślepo.")
+                        return
+                    }
+                    continue
+                }
                 mode = step.action.mode
                 target = step.action.target
                 let at = step.action.point.map { exec.point($0.0, $0.1) }
