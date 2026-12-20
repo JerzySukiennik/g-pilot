@@ -136,6 +136,7 @@ final class Board: ObservableObject {
 
     @discardableResult
     func question(_ text: String, near: CGPoint?) -> String {
+        clearQuestions()  // one question at a time
         var b = Block(id: newID("ask"), kind: .question(text), origin: .zero, width: 320, place: near == nil ? .center : nil)
         b.origin = origin(width: b.width, height: height(of: b), place: .center, near: near)
         blocks.append(b)
@@ -161,6 +162,12 @@ final class Board: ObservableObject {
         marks.append(m)
         refresh()
         return m.id
+    }
+
+    func clearQuestions() {
+        guard blocks.contains(where: { if case .question = $0.kind { return true } else { return false } }) else { return }
+        withAnimation(.easeOut(duration: 0.2)) { blocks.removeAll { if case .question = $0.kind { return true } else { return false } } }
+        refresh()
     }
 
     func erase(_ id: String) -> Bool {

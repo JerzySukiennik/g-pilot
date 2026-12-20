@@ -140,9 +140,14 @@ final class Pilot: ObservableObject {
         if !busy { screen.stop() }
     }
 
+    /// While voice mode is on, what the user types in the panel belongs to that conversation (an answer to its question,
+    /// a correction), not to a new task for the small model. Set by the app; returns true when voice took the text.
+    var voiceTakes: (String) -> Bool = { _ in false }
+
     func start(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty, hasAccess else { checkAccess(); return }
+        if voiceTakes(t) { return }
         task = t
         history = []
         stepNo = 0
@@ -543,7 +548,11 @@ final class Pilot: ObservableObject {
             guard let frame = screen.jpeg() else { return .failure(.message("no screen image")) }
             let p = try await brain.ground(frame: frame, target: target)
             let v = try await brain.verify(frame: frame, x: p.x, y: p.y, target: target)
-            guard v.p >= Brain.sure else { return .failure(.message("not visible: \(target)")) }
+            guard v.p >= Brain.sure else {
+                let there = Safety.element(at: exec.point(p.x, p.y))
+                let what = there.text.isEmpty ? "" : " (the closest match was \(there.role) \"\(there.text.prefix(60))\")"
+                return .failure(.message("not visible: \(target)\(what). Try the visible text or icon without a place, or a keyboard shortcut."))
+            }
             return .success(exec.point(p.x, p.y))
         } catch let e as PilotError {
             return .failure(e)
@@ -581,14 +590,31 @@ final class Pilot: ObservableObject {
         for _ in 0..<15 where NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier {
             try? await Task.sleep(nanoseconds: 40_000_000)
         }
+        // macOS may refuse to hand over activation; hiding G-Pilot always brings the user's last app back to the front.
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier {
+            NSApp.hide(nil)
+            for _ in 0..<15 where NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier {
+                try? await Task.sleep(nanoseconds: 40_000_000)
+            }
+        }
     }
 
-    func toolQuit(_ name: String) async -> String {
+    func toolQuit(_ name: String, named: Bool) async -> String {
         guard let (url, label) = Apps.find(name),
               let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleURL?.standardizedFileURL == url.standardizedFileURL }) else {
             return "\(name) is not running"
         }
         if app.bundleIdentifier == Bundle.main.bundleIdentifier { return "refused: that is G-Pilot itself" }
+        if !named {
+            // The user did not say this app's name: closing it (Xcode, Finder) can lose work, so ask first.
+            reveal()
+            mode = "HOLD"
+            phase = .confirming("Zamknąć \(label)? Nie słyszałem tej nazwy.")
+            let ok = await withCheckedContinuation { c in confirmation = c }
+            phase = .idle
+            mode = ""
+            guard ok else { return "refused by the user: do not close \(label)" }
+        }
         app.terminate()
         return "asked \(label) to quit"
     }
@@ -660,16 +686,15 @@ final class Pilot: ObservableObject {
 
     func toolScroll(_ direction: String, amount: Int, target: String) async -> String {
         var at = CGPoint(x: exec.screen.midX, y: exec.screen.midY)
+        var note = ""
         if !target.isEmpty {
-            switch await locate(target) {
-            case .success(let q): at = q
-            case .failure(let e): return e.text
-            }
+            // Scrolling is harmless: if the area is not found, scroll the middle of the screen instead of giving up.
+            if case .success(let q) = await locate(target) { at = q } else { note = " (in the middle of the screen)" }
         }
         do {
             try await acting { try await exec.scroll(at: at, direction: direction.isEmpty ? "down" : direction, amount: max(1, min(15, amount))) }
             _ = await screen.settle(since: Date(), expect: 0.4)
-            return "scrolled \(direction)"
+            return "scrolled \(direction)" + note
         } catch {
             return "scroll failed"
         }

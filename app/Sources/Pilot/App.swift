@@ -38,6 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         pilot.reveal = { [weak self] in self?.panel.show() }
         pilot.giveBack = { [weak self] in self?.panel.handBack() }
+        pilot.voiceTakes = { [weak self] text in
+            guard let self, self.voice.on else { return false }
+            self.panel.handBack()
+            Task { await self.voice.type(text) }
+            return true
+        }
         voiceKey = Hotkey(id: 2, key: kVK_ANSI_V) { [weak self] in MainActor.assumeIsolated { self?.voice.toggle() } }
         drawKey = Hotkey(id: 3, key: kVK_ANSI_D) { [weak self] in MainActor.assumeIsolated { self?.board.toggleDrawing() } }
         panel.show()
