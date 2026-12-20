@@ -56,6 +56,12 @@ enum Direct {
         let f = fold(raw)
         guard !f.isEmpty, f.count <= 80 else { return nil }
 
+        // "pokaż ustawienia" = settings of the app in front (⌘,); "ustawienia systemowe" opens System Settings below.
+        let settings = ["ustawienia", "ustawienia aplikacji", "ustawienia tej aplikacji", "preferencje", "settings", "preferences",
+                        "app settings", "the settings"]
+        if let r = rest(f, after: ["pokaz", "otworz", "wlacz", "show", "open"]) ?? (settings.contains(f) ? f : nil), settings.contains(r) {
+            return .key("cmd+,")
+        }
         if let r = rest(f, after: ["otworz", "uruchom", "wlacz", "odpal", "open", "launch", "start"]) {
             let name = strip(r, ["aplikacje", "aplikacja", "apke", "apka", "program", "the", "app"])
             if let (url, label) = Apps.find(name) { return .open(url, label) }
@@ -131,7 +137,7 @@ enum Direct {
 /// Installed apps by English name, localized name and common Polish names.
 enum Apps {
     private static let polish: [String: String] = [
-        "kalkulator": "calculator", "ustawienia": "system settings", "ustawienia systemowe": "system settings",
+        "kalkulator": "calculator", "ustawienia systemowe": "system settings",
         "preferencje systemowe": "system settings", "notatki": "notes", "przypomnienia": "reminders", "kalendarz": "calendar",
         "zdjecia": "photos", "wiadomosci": "messages", "poczta": "mail", "muzyka": "music", "mapy": "maps", "kontakty": "contacts",
         "podglad": "preview", "pogoda": "weather", "zegar": "clock", "ksiazki": "books", "monitor aktywnosci": "activity monitor",

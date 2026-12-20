@@ -158,6 +158,18 @@ final class Brain {
         return Point(x: p.0, y: p.1, raw: text, modelMs: ms)
     }
 
+    /// One-token text request: resets the HP server's idle timer without touching the GPU much.
+    func keepAlive() async {
+        var req = URLRequest(url: base.appendingPathComponent("v1/chat/completions"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 10
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "messages": [["role": "user", "content": "ok"]], "max_tokens": 1, "chat_template_kwargs": ["enable_thinking": false]
+        ])
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
     private func complete(messages: [[String: Any]], schema: String, maxTokens: Int) async throws -> (String, Int) {
         let body: [String: Any] = [
             "messages": messages,

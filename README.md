@@ -116,3 +116,10 @@ What the app does with that, in order:
 Every run log now has `path` (direct, fast or loop), `decide_*_ms`, `ground_*_ms`, `act_ms`, `settle_ms`, `step_ms` and `frame_kb`. Other fixes: the cursor glide is clock-driven (fixed sleep steps made a 0.32 s glide last 0.6 s), runs started by a `gpilot://` link wait until the user's app is back in front before the first frame (the first test saw G-Pilot's own menu bar), and a cancelled run can no longer write into the next one.
 
 Known risk of the fast path: grounding always returns a point, also when the target is not on the screen (then it clicks the closest-looking thing). A confidence check from token log-probabilities is the next step.
+
+First real use (2026-12-20) and fixes:
+
+- "Pokaż ustawienia" went to the loop, the 0.8B could not find a target and its first click landed on the red close button of the Claude window (looks like a crash), then it circled the Window menu for 11 steps. Now: clicks on a window's close, minimise, zoom or full-screen button need a yes unless the task asks for it (`Risk.window`, AX subrole under the point); the loop stops when it hits the same target or the same spot (< 25/1000) a third time in four steps, and after 15 steps instead of 30; "pokaż ustawienia" / "preferencje" is ⌘, without the model ("ustawienia systemowe" opens System Settings).
+- "Pokaż przyszły tydzień" waited for a cold start: the HP server had stopped after 10 idle minutes. While the user is at the Mac (input in the last 20 min) the app sends a one-token request every 4 minutes so the server stays loaded; it never starts it.
+- Errors are written to the run log, and a cancelled step no longer writes into the next task's log.
+- Still weak: fast-path grounding of a target that is not where the model expects ("X zamykający okno Settings" hit the sidebar button). Next: confidence from log-probabilities.

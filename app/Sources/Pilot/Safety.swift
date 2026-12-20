@@ -3,7 +3,7 @@ import AppKit
 import ApplicationServices
 
 enum Risk {
-    case none, send, delete, pay, password
+    case none, send, delete, pay, password, window
 }
 
 struct SafetyCheck {
@@ -42,6 +42,16 @@ enum Safety {
         return (v as? String) ?? ""
     }
 
+    /// Subrole of the element under a point ("AXCloseButton", "AXMinimizeButton", ...).
+    static func subrole(at p: CGPoint) -> String {
+        var el: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &el) == .success,
+              let el else { return "" }
+        return attr(el, kAXSubroleAttribute as String)
+    }
+
+    private static let closing = pattern("zamknij|zamkn|minimalizuj|zminimalizuj|schowaj|ukryj|pelny ekran|powieksz|close|minimi[sz]e|hide|full ?screen|zoom|quit|wylacz")
+
     static func element(at p: CGPoint) -> (role: String, text: String) {
         var el: AXUIElement?
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &el) == .success,
@@ -59,8 +69,18 @@ enum Safety {
         return attr(el, kAXSubroleAttribute as String) == "AXSecureTextField" || attr(el, kAXRoleAttribute as String) == "AXSecureTextField"
     }
 
-    static func check(_ action: Action, at p: CGPoint?) -> SafetyCheck {
+    static func check(_ action: Action, at p: CGPoint?, task: String = "") -> SafetyCheck {
         let app = NSWorkspace.shared.frontmostApplication
+        // A small model that cannot find its target tends to land on the window's traffic lights: closing the user's
+        // window looks like a crash, so those buttons need a yes unless the task itself asks for it.
+        if let p, action.point != nil, !hits(closing, task) {
+            let sub = subrole(at: p)
+            let names = ["AXCloseButton": "zamknąć okno", "AXMinimizeButton": "zminimalizować okno",
+                         "AXFullScreenButton": "przełączyć okno na pełny ekran", "AXZoomButton": "powiększyć okno"]
+            if let what = names[sub] {
+                return SafetyCheck(risk: .window, label: "Chcę \(what) \(app?.localizedName ?? ""), a zadanie o to nie prosi. Pozwolić?")
+            }
+        }
         let appName = app?.localizedName ?? ""
         let inMessenger = messaging.contains(app?.bundleIdentifier ?? "")
         switch action {

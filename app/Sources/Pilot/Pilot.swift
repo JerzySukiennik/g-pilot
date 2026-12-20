@@ -42,7 +42,7 @@ final class Pilot: ObservableObject {
     private var history: [String] = []
     private var log: RunLog?
     private var lastEsc = Date.distantPast
-    private let maxSteps = 30
+    private let maxSteps = 15
     var avoid: (CGPoint) -> Void = { _ in }
 
     var hasAccess: Bool { Executor.allowed && ScreenStream.allowed }
@@ -67,6 +67,7 @@ final class Pilot: ObservableObject {
                 && hypot(p.x - self.exec.lastPosted.x, p.y - self.exec.lastPosted.y) < 3
         }
         takeover.onMouse = { [weak self] in self?.userTookOver() }
+        keepWarm()
         takeover.onKey = { [weak self] code in self?.userKey(code) }
     }
 
@@ -97,6 +98,19 @@ final class Pilot: ObservableObject {
         Task {
             if await !brain.health() { try? await brain.ensure { _ in } }
             await primeModel()
+        }
+    }
+
+    /// The HP server stops after 10 idle minutes and a cold start costs 10-30 s, which feels like a hang. While the user is
+    /// at the Mac (input in the last 20 minutes) a one-token request every 4 minutes keeps it loaded; it never starts it.
+    private func keepWarm() {
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 240_000_000_000)
+                guard let self else { return }
+                let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+                if idle < 1200, !self.busy, await self.brain.health() { await self.brain.keepAlive() }
+            }
         }
     }
 
@@ -250,7 +264,8 @@ final class Pilot: ObservableObject {
     private func plan(frame: Data, history: [String], number: Int, show: Bool = false) async throws -> Step {
         var entry: [String: Any] = ["step": number, "frame_kb": frame.count / 1024]
         if show { entry["mode"] = "show" }
-        defer { log?.frame(number, frame); log?.write(entry) }
+        let runLog = log  // a newer task replaces `log`; a cancelled step must not write into it
+        defer { if !Task.isCancelled { runLog?.frame(number, frame); runLog?.write(entry) } }
         if number == 1, let fast = FastPath.match(task) {
             mode = "FIND"
             let t0 = Date()
@@ -358,6 +373,8 @@ final class Pilot: ObservableObject {
             marker.show(at: exec.current())
             var repeats = 0
             var previous = ""
+            var targets: [String] = []
+            var points: [(Int, Int)] = []
             while stepNo < maxSteps {
                 try Task.checkCancellation()
                 phase = .thinking
@@ -374,7 +391,7 @@ final class Pilot: ObservableObject {
                 mode = step.action.mode
                 target = step.action.target
                 let at = step.action.point.map { exec.point($0.0, $0.1) }
-                let check = Safety.check(step.action, at: at)
+                let check = Safety.check(step.action, at: at, task: task)
                 if case .answer(let text) = step.action {
                     land()
                     phase = .done(text.isEmpty ? "Gotowe." : text)
@@ -429,8 +446,20 @@ final class Pilot: ObservableObject {
                 let line = step.action.summary + (changed ? "" : " (no visible change)")
                 repeats = (line == previous && !changed) ? repeats + 1 : 0
                 previous = line
+                // Busy screens always "change", so also catch the model going round in circles on the same target.
+                let near = step.action.point.map { p in points.suffix(4).filter { hypot(Double($0.0 - p.0), Double($0.1 - p.1)) < 25 }.count } ?? 0
+                let same = step.action.element.isEmpty ? 0 : targets.suffix(4).filter { $0 == step.action.element }.count
+                let circling = near >= 2 || same >= 2
+                targets.append(step.action.element)
+                if let pt = step.action.point { points.append(pt) }
                 history.append(line)
                 if history.count > 12 { history.removeFirst(history.count - 12) }
+                if circling {
+                    land()
+                    phase = .done("Kręcę się w kółko, więc przerwałem. Spróbuj powiedzieć dokładniej, co kliknąć.")
+                    log?.write(["step": stepNo, "stop": "circling"])
+                    return
+                }
                 if repeats >= 2 {
                     land()
                     phase = .done("Utknąłem: ta sama akcja nic nie zmienia.")
@@ -442,9 +471,11 @@ final class Pilot: ObservableObject {
         } catch is CancellationError {
         } catch let e as PilotError {
             if case .aborted = e { return }
+            log?.write(["error": e.text])
             land()
             phase = .failed(e.text)
         } catch {
+            log?.write(["error": error.localizedDescription])
             land()
             phase = .failed(error.localizedDescription)
         }
