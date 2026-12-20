@@ -104,7 +104,7 @@ enum Safety {
         case .write(let t, let enter):
             if focusedIsSecure() { return SafetyCheck(risk: .password, label: "To pole hasła. Wpisz je sam, potem wznów.") }
             if enter && (inMessenger || hits(messageField, t)) {
-                return SafetyCheck(risk: .send, label: "Wysłać „\(t)” w \(appName).")
+                return SafetyCheck(risk: .send, label: "Wpisać „\(t)” i nacisnąć Enter w \(appName)? To może coś wysłać.")
             }
         case .key(let c):
             let k = c.lowercased().replacingOccurrences(of: " ", with: "")
