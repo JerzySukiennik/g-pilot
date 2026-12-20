@@ -72,7 +72,97 @@ final class Executor {
         }
     }
 
+    // MARK: separate pointer
+
+    /// The pilot clicks without taking Jurek's mouse: only its own pointer glides; the element is pressed through
+    /// Accessibility, and where that is not possible a real click happens with the cursor put straight back.
+    /// (Posting mouse events to the app's pid was tried first: Calculator ignored them.)
+    var ownCursor = true
+    /// Where the pilot's pointer is drawn now (the Marker); its glides start there.
+    var pilotPointer: () -> CGPoint? = { nil }
+
+    /// Only the pilot's pointer moves; nothing is posted, the real cursor stays where the user left it.
+    private func glidePointer(to p: CGPoint) async throws {
+        let a = pilotPointer() ?? current()
+        let dx = p.x - a.x, dy = p.y - a.y
+        let d = hypot(dx, dy)
+        if d < 1 { onMove(p); return }
+        let duration = min(maxGlide, max(0.08, d / speed))
+        let bend = min(60, d * 0.08)
+        let c = CGPoint(x: (a.x + p.x) / 2 - dy / d * bend, y: (a.y + p.y) / 2 + dx / d * bend)
+        let start = Date()
+        while true {
+            let t = min(1, Date().timeIntervalSince(start) / duration)
+            let e = t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+            let u = 1 - e
+            onMove(CGPoint(x: u * u * a.x + 2 * u * e * c.x + e * e * p.x, y: u * u * a.y + 2 * u * e * c.y + e * e * p.y))
+            if t >= 1 { break }
+            try await pause(0.008)
+        }
+    }
+
+    /// Presses the element under a point through Accessibility (buttons, links, menu items, checkboxes, tabs), or
+    /// focuses it when it is a text field. No mouse at all. Walks up a few parents from the deepest element.
+    private func press(at p: CGPoint, right: Bool) -> Bool {
+        var el: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &el) == .success,
+              var cur = el else { return false }
+        var pid: pid_t = 0
+        AXUIElementGetPid(cur, &pid)
+        if pid == getpid() { return false }
+        for _ in 0..<4 {
+            var names: CFArray?
+            let actions = (AXUIElementCopyActionNames(cur, &names) == .success ? names as? [String] : nil) ?? []
+            if right {
+                if actions.contains(kAXShowMenuAction as String) { return AXUIElementPerformAction(cur, kAXShowMenuAction as CFString) == .success }
+            } else {
+                if actions.contains(kAXPressAction as String) { return AXUIElementPerformAction(cur, kAXPressAction as CFString) == .success }
+                var role: CFTypeRef?
+                AXUIElementCopyAttributeValue(cur, kAXRoleAttribute as CFString, &role)
+                if let r = role as? String, ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(r) {
+                    return AXUIElementSetAttributeValue(cur, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success
+                }
+            }
+            var parent: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(cur, kAXParentAttribute as CFString, &parent) == .success, let parent,
+                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+            var prole: CFTypeRef?
+            AXUIElementCopyAttributeValue(parent as! AXUIElement, kAXRoleAttribute as CFString, &prole)
+            if let r = prole as? String, ["AXWindow", "AXApplication", "AXScrollArea", "AXWebArea"].contains(r) { break }
+            cur = parent as! AXUIElement
+        }
+        return false
+    }
+
+    /// A real click at the point with the cursor put straight back where the user had it (it only blinks there).
+    private func clickAndReturn(_ p: CGPoint, count: Int, right: Bool) async throws {
+        let home = current()
+        let (down, up, button): (CGEventType, CGEventType, CGMouseButton) = right
+            ? (.rightMouseDown, .rightMouseUp, .right) : (.leftMouseDown, .leftMouseUp, .left)
+        for n in 1...count {
+            let d = CGEvent(mouseEventSource: source, mouseType: down, mouseCursorPosition: p, mouseButton: button)
+            d?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+            post(d)
+            try await Task.sleep(nanoseconds: 35_000_000)
+            let u = CGEvent(mouseEventSource: source, mouseType: up, mouseCursorPosition: p, mouseButton: button)
+            u?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+            post(u)
+            if n < count { try await Task.sleep(nanoseconds: 60_000_000) }
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        CGWarpMouseCursorPosition(home)
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
     func click(_ p: CGPoint, count: Int = 1, right: Bool = false) async throws {
+        if ownCursor {
+            try await glidePointer(to: p)
+            try await pause(0.04)
+            onClick(p)
+            if count == 1, press(at: p, right: right) { return }
+            try await clickAndReturn(p, count: count, right: right)
+            return
+        }
         try await glide(to: p)
         try await pause(0.04)
         onClick(p)
@@ -101,7 +191,13 @@ final class Executor {
     }
 
     func scroll(at p: CGPoint, direction: String, amount: Int) async throws {
-        try await glide(to: p)
+        let home = current()
+        if ownCursor {
+            try await glidePointer(to: p)
+            CGWarpMouseCursorPosition(p)
+        } else {
+            try await glide(to: p)
+        }
         let lines = amount * 3
         let (v, h): (Int32, Int32) = {
             switch direction {
@@ -111,14 +207,18 @@ final class Executor {
             default: return (-1, 0)
             }
         }()
-        // Up to 8 lines per wheel event: the same distance in a tenth of the events (90 single-line events with a pause
-        // each took about 1.6 s for a scroll of 30).
+        // Up to 8 lines per wheel event: the same distance in a tenth of the events.
         var left = lines
         while left > 0 {
             let n = Int32(min(8, left))
             post(CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: v * n, wheel2: h * n, wheel3: 0))
             left -= Int(n)
             try await pause(0.012)
+        }
+        if ownCursor {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            CGWarpMouseCursorPosition(home)
+            CGAssociateMouseAndMouseCursorPosition(1)
         }
     }
 

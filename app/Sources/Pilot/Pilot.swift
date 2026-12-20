@@ -58,6 +58,7 @@ final class Pilot: ObservableObject {
         exec.maxGlide = speed.maxGlide
         exec.shouldAbort = { [weak self] in self?.engaged != true }
         exec.onMove = { [weak self] p in self?.marker.move(to: p) }
+        exec.pilotPointer = { [weak self] in self?.marker.current }
         exec.onClick = { [weak self] _ in self?.marker.capture() }
         takeover.isOurs = { [weak self] e in
             if e.cgEvent?.getIntegerValueField(.eventSourceUserData) == Executor.tag { return true }
@@ -66,7 +67,8 @@ final class Pilot: ObservableObject {
             return Date().timeIntervalSince(self.exec.lastPosted == .zero ? .distantPast : self.exec.lastPostedAt) < 0.06
                 && hypot(p.x - self.exec.lastPosted.x, p.y - self.exec.lastPosted.y) < 3
         }
-        takeover.onMouse = { [weak self] in self?.userTookOver() }
+        // With its own pointer the pilot never touches the mouse, so Jurek can keep using his; keys still take over.
+        takeover.onMouse = { [weak self] in if self?.exec.ownCursor != true { self?.userTookOver() } }
         keepWarm()
         takeover.onKey = { [weak self] code in self?.userKey(code) }
     }

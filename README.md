@@ -172,3 +172,9 @@ Web services in the browser (Jurek: "powinien otwierać w przeglądarce rzeczy, 
 - Voice tools `open_url` and `compose_email` (Gmail's compose window with to, subject and body filled in; it never sends, sending is a click on Wyślij that needs a yes). Instructions: web services in the browser, mail through Gmail, never the Mail app; stop at sign-in, add-account and password dialogs.
 - ⌘↩ / ⌃↩ need a yes in every app (they send in Gmail and most web chats); the confirmation now says "Wpisać „…” i nacisnąć Enter w …? To może coś wysłać." instead of claiming it sends.
 
+Separate pointer (Jurek: "dalej nie ma osobnego kursora"). The pilot no longer takes the user's mouse: only its own pointer (Marker) glides to the target, and the click happens without the cursor:
+1. Accessibility first (`Executor.press`): the element under the point (or up to 3 parents, stopping at window, scroll and web areas) gets `AXPress`, `AXShowMenu` for a right click, or focus for a text field. Calculator AC, 4, 2 → 42 this way.
+2. Where that is not possible (canvas, double click), a real click at the point and the cursor warped straight back to where the user had it. Scrolling works the same way (wheel at the point, cursor back).
+3. Tried first and dropped: mouse events posted to the app's pid (`postToPid`): the cursor stayed, but Calculator ignored the clicks. Also on the way: Notification Center keeps an invisible full-screen window at layer 21, which made every point look like system UI.
+Moving the mouse no longer stops the pilot (it is not using it); keys still do.
+
