@@ -89,7 +89,10 @@ final class Voice: ObservableObject {
             }
             guard let l = connected else { throw lastError ?? PilotError.message("Gemini Live nie odpowiada.") }
             live = l
-            mic.onChunk = { [weak l] pcm, _ in l?.audio(pcm) }
+            mic.onChunk = { [weak l, weak board] pcm, level in
+                l?.audio(pcm)
+                DispatchQueue.main.async { MainActor.assumeIsolated { board?.level = level } }
+            }
             if resume == nil && withMic { try mic.start() }
             lastSent = .distantPast
             pumpFrames()

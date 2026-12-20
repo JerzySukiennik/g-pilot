@@ -1,6 +1,7 @@
 // G-Pilot: app entry, menus, shortcut and lifecycle.
 import AppKit
 import Carbon
+import Combine
 
 @main
 @MainActor
@@ -24,12 +25,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var drawKey: Hotkey?
     private var board: Board!
     private var voice: Voice!
+    private var demo: LookDemo?
+    private var phaseWatch: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let lookDemo = CommandLine.arguments.contains("--look-demo")
         pilot = Pilot()
         panel = PanelController(pilot: pilot)
         NSApp.mainMenu = menu()
-        hotkey = Hotkey { [weak self] in MainActor.assumeIsolated { self?.panel.toggle() } }
+        if !lookDemo { hotkey = Hotkey { [weak self] in MainActor.assumeIsolated { self?.panel.toggle() } } }
         board = Board()
         voice = Voice(pilot: pilot, board: board)
         voice.say = { [weak self] text in
@@ -38,6 +42,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         pilot.reveal = { [weak self] in self?.panel.show() }
         pilot.giveBack = { [weak self] in self?.panel.handBack() }
+        wireLook()
+        if lookDemo {
+            demo = LookDemo(pilot: pilot, panel: panel, board: board)
+            demo?.run()
+            return
+        }
         voiceKey = Hotkey(id: 2, key: kVK_ANSI_V) { [weak self] in MainActor.assumeIsolated { self?.voice.toggle() } }
         drawKey = Hotkey(id: 3, key: kVK_ANSI_D) { [weak self] in MainActor.assumeIsolated { self?.board.toggleDrawing() } }
         panel.show()
@@ -89,7 +99,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        guard demo == nil else { return }
         pilot.checkAccess()
+    }
+
+    /// The look (design/SPEC.md): ink colour from the live frames, and the pointer's think / pause / shake from the phase.
+    private func wireLook() {
+        board.isLight = { [weak pilot] r in
+            (pilot?.screen.luminance(in: r, screenWidth: CGDisplayBounds(CGMainDisplayID()).width) ?? 0) > Look.lightLuma
+        }
+        pilot.marker.isLight = board.isLight
+        var wasPaused = false
+        phaseWatch = pilot.$phase.sink { [weak pilot] phase in
+            guard let m = pilot?.marker else { return }
+            m.think(phase == .thinking)
+            var paused = false
+            if case .paused = phase { paused = true }
+            if paused != wasPaused { m.pause(paused); wasPaused = paused }
+            if case .failed(let s) = phase, s.hasPrefix("Nie widzę") { m.shake() }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -105,6 +133,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(withTitle: "Słuchaj / przestań (⌃⌥V)", action: #selector(toggleVoice), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Rysuj / przestań (⌃⌥D)", action: #selector(toggleDraw), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Wyczyść tablicę", action: #selector(clearBoard), keyEquivalent: "").target = self
+        let speedItem = NSMenuItem(title: "Prędkość myszy", action: nil, keyEquivalent: "")
+        let speedMenu = NSMenu(title: "Prędkość myszy")
+        for sp in Pilot.Speed.allCases {
+            let i = speedMenu.addItem(withTitle: sp.rawValue, action: #selector(setSpeed(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = sp.rawValue
+        }
+        speedItem.submenu = speedMenu
+        appMenu.addItem(speedItem)
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Zakończ G-Pilot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
@@ -125,4 +162,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleVoice() { voice.toggle() }
     @objc private func toggleDraw() { board.toggleDrawing() }
     @objc private func clearBoard() { board.clear() }
+    @objc private func setSpeed(_ sender: NSMenuItem) {
+        if let r = sender.representedObject as? String, let sp = Pilot.Speed(rawValue: r) { pilot.speed = sp }
+    }
+}
+
+extension AppDelegate: NSMenuItemValidation {
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(setSpeed(_:)) { item.state = (item.representedObject as? String) == pilot.speed.rawValue ? .on : .off }
+        return true
+    }
 }

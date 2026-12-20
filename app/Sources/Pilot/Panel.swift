@@ -1,4 +1,5 @@
-// G-Pilot: the floating autopilot panel (AP annunciator, mode readout, task field, confirmations) in the "Autopilot" style.
+// G-Pilot: the panel at the bottom of the screen in the "Czarny i cichy" look (design/SPEC.md): the task field, and the
+// few states that need words (consent, pause, results, problems). Pitch black, opaque, sized to its content.
 import AppKit
 import Combine
 import SwiftUI
@@ -32,7 +33,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         p.titlebarAppearsTransparent = true
         [.closeButton, .miniaturizeButton, .zoomButton].forEach { p.standardWindowButton($0)?.isHidden = true }
         p.isOpaque = true
-        p.backgroundColor = Palette.baseNS
+        p.backgroundColor = .black
         p.appearance = NSAppearance(named: .darkAqua)
         p.level = .floating
         p.isMovableByWindowBackground = false
@@ -133,7 +134,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         atTop = top
         let v = screen.visibleFrame
         let f = panel.frame
-        let y = top ? v.maxY - f.height - 12 : v.minY + 28
+        let y = top ? v.maxY - f.height - 12 : v.minY + 24
         let frame = NSRect(x: v.midX - f.width / 2, y: y, width: f.width, height: f.height)
         panel.setFrame(frame, display: true, animate: animate)
     }
@@ -144,217 +145,138 @@ final class PanelController: NSObject, NSWindowDelegate {
         if panel.frame.insetBy(dx: -24, dy: -24).contains(cocoa) { place(top: !atTop, animate: true) }
     }
 
-    func fit(_ height: CGFloat) {
-        guard let screen = NSScreen.main, abs(panel.frame.height - height) > 0.5 else { return }
+    func fit(_ size: CGSize) {
+        guard let screen = NSScreen.main else { return }
+        let w = ceil(size.width), h = ceil(size.height)
+        guard abs(panel.frame.height - h) > 0.5 || abs(panel.frame.width - w) > 0.5 else { return }
         let v = screen.visibleFrame
-        let y = atTop ? v.maxY - height - 12 : v.minY + 28
-        panel.setFrame(NSRect(x: v.midX - 300, y: y, width: 600, height: height), display: true)
+        let y = atTop ? v.maxY - h - 12 : v.minY + 24
+        panel.setFrame(NSRect(x: v.midX - w / 2, y: y, width: w, height: h), display: true)
     }
 
     func windowDidResize(_ notification: Notification) {
         guard let screen = NSScreen.main else { return }
         let v = screen.visibleFrame
         let f = panel.frame
-        let y = atTop ? v.maxY - f.height - 12 : v.minY + 28
+        let y = atTop ? v.maxY - f.height - 12 : v.minY + 24
         let origin = NSPoint(x: v.midX - f.width / 2, y: y)
         if abs(f.minX - origin.x) > 0.5 || abs(f.minY - origin.y) > 0.5 { panel.setFrameOrigin(origin) }
     }
 }
 
-struct BlurFade: ViewModifier {
-    let radius: CGFloat
-    let opacity: Double
-    func body(content: Content) -> some View { content.blur(radius: radius).opacity(opacity) }
-}
-
-extension AnyTransition {
-    static var blurFade: AnyTransition {
-        .modifier(active: BlurFade(radius: 6, opacity: 0), identity: BlurFade(radius: 0, opacity: 1))
-    }
-}
-
+/// Buttons inside the panel: raised grey, or white with black text for the one that goes ahead.
 struct PressStyle: ButtonStyle {
     var primary = false
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 12, weight: .semibold))
+            .font(Look.font(13))
             .padding(.horizontal, 12)
-            .frame(height: 26)
-            .foregroundStyle(primary ? Color.black : Palette.ink)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(primary ? Palette.amber : Palette.raised))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(primary ? .clear : Palette.hairline, lineWidth: 1))
+            .frame(height: 24)
+            .foregroundStyle(primary ? Color.black : Color.white)
+            .background(ConcentricRectangle(corners: .concentric(minimum: .fixed(12)), isUniform: true).fill(primary ? Color.white : Look.raised))
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(.spring(response: 0.18, dampingFraction: 1), value: configuration.isPressed)
-    }
-}
-
-struct Annunciator: View {
-    let engaged: Bool
-    let flashTrigger: Int
-    @State private var lit = false
-    @State private var off = false
-
-    var body: some View {
-        let on = engaged || lit
-        Text(off && !engaged ? "OFF" : "AP")
-            .font(.system(size: 11, weight: .bold, design: .monospaced))
-            .tracking(0.6)
-            .foregroundStyle(on ? Color.black : (off ? Palette.amber : Palette.dim))
-            .frame(width: 38, height: 22)
-            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(on ? Palette.amber : Color.clear))
-            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .strokeBorder(on ? Color.clear : (off ? Palette.amber : Palette.hairline), lineWidth: 1))
-            .animation(.easeOut(duration: 0.12), value: on)
-            .onChange(of: flashTrigger) { _, _ in flash() }
-            .onChange(of: engaged) { _, now in if now { off = false } }
-    }
-
-    private func flash() {
-        off = true
-        Task { @MainActor in
-            for i in 0..<6 {
-                lit = i % 2 == 0
-                try? await Task.sleep(nanoseconds: 170_000_000)
-            }
-            lit = false
-        }
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
     }
 }
 
 struct PanelView: View {
     @ObservedObject var pilot: Pilot
     let controller: PanelController
+    @ObservedObject private var look = LookState.shared
     @State private var text = ""
     @FocusState private var focused: Bool
 
-    private var spring: Animation { .spring(response: 0.34, dampingFraction: 1) }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                Annunciator(engaged: pilot.engaged, flashTrigger: pilot.disconnect)
-                if pilot.busy { readout } else { field }
+        content
+            .fixedSize()
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { controller.fit($0) }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+            .containerShape(.rect(cornerRadius: 16))
+            .ignoresSafeArea()
+            .background(WindowVisibility { look.panelVisible = $0 })
+            .animation(.spring(response: 0.32, dampingFraction: 1), value: pilot.phase)
+            .onAppear { focused = true }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch pilot.phase {
+        case .idle:
+            field
+        case .needsAccess:
+            access
+        case .connecting, .thinking, .acting:
+            VoiceBars(live: look.listening)
+                .padding(.horizontal, 14)
+                .frame(height: 30)
+        case .confirming(let label):
+            row {
+                Text(firstSentence(label)).font(Look.font(13)).foregroundStyle(.white).lineLimit(1)
+                Button("Nie") { pilot.confirm(false) }.buttonStyle(PressStyle()).keyboardShortcut(.cancelAction)
+                Button("Tak") { pilot.confirm(true) }.buttonStyle(PressStyle(primary: true)).keyboardShortcut(.defaultAction)
             }
-            .frame(height: 32)
-            if let detail { detail.padding(.top, 8).transition(.blurFade) }
+        case .paused:
+            row {
+                Image(systemName: "pause.fill").font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
+                Text("Pauza").font(Look.font(13)).foregroundStyle(.white)
+                Button("Wznów") { pilot.resume(); controller.handBack() }.buttonStyle(PressStyle(primary: true))
+            }
+        case .done(let s):
+            message(s, check: s.count <= 40)
+        case .failed(let s):
+            message(s, check: false)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(width: 600, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { controller.fit($0) }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Palette.base)
-        .ignoresSafeArea()
-        .animation(spring, value: pilot.phase)
-        .onAppear { focused = true }
+    }
+
+    private func row<C: View>(@ViewBuilder _ c: () -> C) -> some View {
+        HStack(spacing: 8) { c() }
+            .padding(.leading, 14)
+            .padding(.trailing, 4)
+            .frame(height: 32)
+    }
+
+    private func message(_ s: String, check: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            if check { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(.white) }
+            Text(check && s.hasPrefix("Gotowe") ? "Gotowe" : s)
+                .font(Look.font(14, weight: .medium))
+                .foregroundStyle(.white)
+                .lineLimit(5)
+                .frame(maxWidth: 520, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(minHeight: 32)
     }
 
     private var field: some View {
-        HStack(spacing: 10) {
-            TextField("", text: $text, prompt: Text("Co mam zrobić?").foregroundStyle(Palette.dim))
-                .textFieldStyle(.plain)
-                .font(.system(size: 16))
-                .foregroundStyle(Palette.ink)
-                .focused($focused)
-                .onKeyPress(.return, phases: .down) { press in
-                    guard press.modifiers.contains(.option) else { return .ignored }
-                    let t = text
-                    guard !t.trimmingCharacters(in: .whitespaces).isEmpty else { return .handled }
-                    text = ""
-                    pilot.show(t)
-                    controller.handBack()
-                    return .handled
-                }
-                .onSubmit(submit)
-                .disabled(pilot.phase == .needsAccess)
-            Menu {
-                Picker("Prędkość myszy", selection: $pilot.speed) {
-                    ForEach(Pilot.Speed.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.inline)
-            } label: {
-                Image(systemName: "gauge.with.dots.needle.50percent")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Palette.dim)
+        TextField("", text: $text, prompt: Text("Co mam zrobić?").foregroundStyle(Look.dim))
+            .textFieldStyle(.plain)
+            .font(Look.font(17, weight: .regular))
+            .foregroundStyle(.white)
+            .focused($focused)
+            .onKeyPress(.return, phases: .down) { press in
+                guard press.modifiers.contains(.option) else { return .ignored }
+                let t = text
+                guard !t.trimmingCharacters(in: .whitespaces).isEmpty else { return .handled }
+                text = ""
+                pilot.show(t)
+                controller.handBack()
+                return .handled
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Prędkość myszy")
-            Text("⌃⌥Space")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(Palette.dim.opacity(0.7))
-        }
-    }
-
-    private var readout: some View {
-        HStack(spacing: 12) {
-            Text(pilot.mode)
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .tracking(0.8)
-                .foregroundStyle(Palette.amber)
-                .frame(minWidth: 62, alignment: .leading)
-                .id("mode-" + pilot.mode)
-                .transition(.blurFade)
-            Text(pilot.target.isEmpty ? pilot.task : pilot.target)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Palette.ink)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .id("target-" + pilot.target)
-                .transition(.blurFade)
-            Spacer(minLength: 8)
-            if pilot.stepNo > 0 {
-                Text(String(format: "%.1f s", Double(pilot.lastMs) / 1000).replacingOccurrences(of: ".", with: ","))
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Palette.dim.opacity(0.75))
-                    .contentTransition(.numericText())
-                    .help("Ile trwał ostatni ruch modelu (z siecią)")
-                Text(String(format: "%02d", pilot.stepNo))
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Palette.dim)
-                    .contentTransition(.numericText())
-            }
-            Button("Stop") { pilot.stop() }
-                .buttonStyle(PressStyle())
-        }
-    }
-
-    private var detail: AnyView? {
-        switch pilot.phase {
-        case .idle:
-            return nil
-        case .needsAccess:
-            return AnyView(access)
-        case .connecting(let s):
-            return AnyView(line(s, Palette.dim))
-        case .thinking, .acting:
-            return pilot.thought.isEmpty ? nil : AnyView(line(pilot.thought, Palette.dim).id("t-" + pilot.thought))
-        case .confirming(let label):
-            return AnyView(HStack(spacing: 8) {
-                line(label, Palette.ink)
-                Spacer(minLength: 8)
-                Button("Nie") { pilot.confirm(false) }.buttonStyle(PressStyle()).keyboardShortcut(.cancelAction)
-                Button("Pozwól") { pilot.confirm(true) }.buttonStyle(PressStyle(primary: true)).keyboardShortcut(.defaultAction)
-            })
-        case .paused(let s):
-            return AnyView(HStack(spacing: 8) {
-                line(s, Palette.ink)
-                Spacer(minLength: 8)
-                Button("Zakończ") { pilot.stop("Zakończone.") }.buttonStyle(PressStyle())
-                Button("Wznów") { pilot.resume(); controller.handBack() }.buttonStyle(PressStyle(primary: true))
-            })
-        case .done(let s):
-            return AnyView(line(s, Palette.ink))
-        case .failed(let s):
-            return AnyView(line(s, Palette.error))
-        }
+            .onSubmit(submit)
+            .padding(.horizontal, 20)
+            .frame(width: 520, height: 44)
     }
 
     private var access: some View {
         VStack(alignment: .leading, spacing: 10) {
-            line("Pilot potrzebuje dwóch zgód: Dostępność, żeby klikać i pisać, i Nagrywanie ekranu, żeby widzieć.", Palette.ink)
+            Text("Potrzebuję dwóch zgód: Dostępność, żeby klikać i pisać, i Nagrywanie ekranu, żeby widzieć.")
+                .font(Look.font(14, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 480, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Button(Executor.allowed ? "Dostępność ✓" : "Dostępność") {
                     pilot.requestAccess()
@@ -370,15 +292,16 @@ struct PanelView: View {
                 Button("Sprawdź") { pilot.checkAccess() }.buttonStyle(PressStyle())
             }
         }
+        .padding(14)
+        .frame(width: 508)
     }
 
-    private func line(_ s: String, _ color: Color) -> some View {
-        Text(s)
-            .font(.system(size: 13))
-            .foregroundStyle(color)
-            .lineLimit(3)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    /// Consent shows the action and the thing only: the first sentence, as a question.
+    private func firstSentence(_ s: String) -> String {
+        let cut = [". ", "? "].compactMap { s.range(of: $0)?.lowerBound }.min()
+        guard let cut else { return s }
+        let head = s[..<cut]
+        return String(head) + (head.hasSuffix("?") ? "" : "?")
     }
 
     private func submit() {
