@@ -20,8 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pilot: Pilot!
     private var panel: PanelController!
     private var hotkey: Hotkey?
-    private var voiceKey: Hotkey?
-    private var drawKey: Hotkey?
+    private var hold: HoldKey?
     private var board: Board!
     private var voice: Voice!
 
@@ -44,8 +43,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { await self.voice.type(text) }
             return true
         }
-        voiceKey = Hotkey(id: 2, key: kVK_ANSI_V) { [weak self] in MainActor.assumeIsolated { self?.voice.toggle() } }
-        drawKey = Hotkey(id: 3, key: kVK_ANSI_D) { [weak self] in MainActor.assumeIsolated { self?.board.toggleDrawing() } }
+        // Hold ⌃⌥: talk and mark with the mouse, let go to finish (replaces ⌃⌥V and ⌃⌥D).
+        let h = HoldKey()
+        h.onPress = { [weak self] in self?.voice.pressed() }
+        h.onHold = { [weak self] in self?.voice.held() }
+        h.onRelease = { [weak self] in self?.voice.released() }
+        h.onCancel = { [weak self] in self?.voice.cancelled() }
+        hold = h
         if !pendingURLs.isEmpty {
             let urls = pendingURLs
             pendingURLs = []
@@ -121,8 +125,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Pokaż Pilota", action: #selector(showPanel), keyEquivalent: "p").target = self
-        appMenu.addItem(withTitle: "Słuchaj / przestań (⌃⌥V)", action: #selector(toggleVoice), keyEquivalent: "").target = self
-        appMenu.addItem(withTitle: "Rysuj / przestań (⌃⌥D)", action: #selector(toggleDraw), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Słuchaj cały czas / przestań", action: #selector(toggleVoice), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Rysuj / przestań", action: #selector(toggleDraw), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Wyczyść tablicę", action: #selector(clearBoard), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Zakończ G-Pilot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

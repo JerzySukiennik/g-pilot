@@ -209,6 +209,10 @@ final class Board: ObservableObject {
         refresh()
     }
 
+    func setDrawing(_ on: Bool) {
+        if on != drawing { toggleDrawing() }
+    }
+
     func stopDrawing() {
         guard drawing else { return }
         toggleDrawing()
@@ -259,7 +263,16 @@ final class BoardWindow: NSPanel {
         ignoresMouseEvents = true
         level = .statusBar
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
-        contentView = NSHostingView(rootView: BoardView(board: board).frame(width: frame.width, height: frame.height))
+        let host = NSHostingView(rootView: BoardView(board: board).frame(width: frame.width, height: frame.height))
+        let container = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        let catcher = InkCatcher(frame: container.bounds)
+        catcher.autoresizingMask = [.width, .height]
+        catcher.board = board
+        container.addSubview(catcher)
+        contentView = container
     }
 
     override var canBecomeKey: Bool { false }

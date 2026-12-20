@@ -18,6 +18,8 @@ final class Mic {
         }
     }
 
+    private(set) var running = false
+
     func start() throws {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -29,9 +31,11 @@ final class Mic {
         }
         engine.prepare()
         try engine.start()
+        running = true
     }
 
     func stop() {
+        running = false
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         lock.lock(); pending = Data(); lock.unlock()

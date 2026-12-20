@@ -61,6 +61,7 @@ final class Voice: ObservableObject {
         }
         if resume == nil { withMic = useMic }
         if withMic && resume == nil {
+            forwarding = true
             guard await Mic.permission() else {
                 say("Pozwól G-Pilotowi na mikrofon: Ustawienia systemowe, Prywatność i ochrona, Mikrofon.")
                 return
@@ -97,8 +98,9 @@ final class Voice: ObservableObject {
                 f.dateFormat = "EEEE, d MMMM yyyy, HH:mm"
                 l.send(["clientContent": ["turns": [["role": "user", "parts": [["text": "(dzisiaj jest \(f.string(from: Date())))"]]]], "turnComplete": false]])
             }
-            mic.onChunk = { [weak l] pcm, _ in l?.audio(pcm) }
-            if resume == nil && withMic { try mic.start() }
+            mic.onChunk = { [weak self] pcm, level in Task { @MainActor in self?.heardAudio(pcm, level: level) } }
+            if resume == nil && withMic && !mic.running { try mic.start() }
+            if !pending.isEmpty { pending.forEach { l.audio($0) }; pending = [] }
             lastSent = .distantPast
             pumpFrames()
             restarts = 0
@@ -108,8 +110,69 @@ final class Voice: ObservableObject {
         }
     }
 
+    // MARK: hold ⌃⌥ (talk and mark while held, act while talking)
+
+    /// Audio waiting for the hold to be confirmed or the session to connect.
+    private var pending: [Data] = []
+    /// True while the user holds ⌃⌥ (or in the continuous mode from the menu): microphone audio goes to Gemini.
+    private var forwarding = false
+    private var holdSession = false
+
+    private func heardAudio(_ pcm: Data, level: Float) {
+        if forwarding, let live { live.audio(pcm) } else if mic.running {
+            pending.append(pcm)
+            if pending.count > 100 { pending.removeFirst(pending.count - 100) }  // 10 s at most
+        }
+    }
+
+    /// ⌃⌥ went down: microphone on at once (nothing is sent yet), session connecting in the background.
+    func pressed() {
+        pending = []
+        if !mic.running {
+            mic.onChunk = { [weak self] pcm, level in Task { @MainActor in self?.heardAudio(pcm, level: level) } }
+            try? mic.start()
+        }
+        if !on { holdSession = true; Task { await start(mic: false) } }
+    }
+
+    /// Still held: send what was said so far, keep sending, let the user draw. Gemini's own voice detection starts
+    /// acting on pauses while the key is still down, so the agent works while the user talks.
+    func held() {
+        lastActivity = Date()
+        board.listening = true
+        board.setDrawing(true)
+        newUtterance()
+        forwarding = true
+        if let live { pending.forEach { live.audio($0) }; pending = [] }
+    }
+
+    /// Let go: a short tail so the last word arrives, then end of audio; drawing off, ink stays for the agent to see.
+    func released() {
+        board.setDrawing(false)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard let self else { return }
+            self.forwarding = false
+            self.live?.send(["realtimeInput": ["audioStreamEnd": true]])
+            self.mic.stop()
+            self.pending = []
+            self.board.listening = false
+        }
+    }
+
+    /// A tap or a ⌃⌥ shortcut: nothing was meant for G-Pilot.
+    func cancelled() {
+        if !forwarding {
+            mic.stop()
+            pending = []
+        }
+    }
+
     func stop() {
         on = false
+        forwarding = false
+        holdSession = false
+        pending = []
         frames?.cancel()
         tools?.cancel()
         mic.stop()
