@@ -101,6 +101,9 @@ enum Safety {
             if (k == "enter" || k == "return" || k == "cmd+enter" || k == "cmd+return") && inMessenger {
                 return SafetyCheck(risk: .send, label: "Nacisnąć Enter w \(appName). To może wysłać wiadomość.")
             }
+            if k == "cmd+q" || k == "command+q" {
+                return SafetyCheck(risk: .window, label: "Nacisnąć ⌘Q, czyli zamknąć \(appName)?")
+            }
             if k == "cmd+backspace" || k == "cmd+delete" || k == "shift+cmd+backspace" || k == "cmd+shift+backspace" || k == "cmd+shift+delete" {
                 return SafetyCheck(risk: .delete, label: "Nacisnąć \(c) w \(appName). To usuwa.")
             }

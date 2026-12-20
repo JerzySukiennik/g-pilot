@@ -85,6 +85,31 @@ final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
         return latest
     }
 
+    /// A smaller frame for Gemini Live (it downsizes video frames anyway) with the user's ink painted on top,
+    /// so the agent sees what the user drew while G-Pilot's own windows stay out of the picture.
+    func liveJPEG(width: Int = 1024, ink: [[CGPoint]], screenWidth: CGFloat, quality: Double = 0.6) -> Data? {
+        guard let pb = latestBuffer() else { return nil }
+        var image: CGImage?
+        VTCreateCGImageFromCVPixelBuffer(pb, options: nil, imageOut: &image)
+        guard let image else { return nil }
+        let w = min(width, image.width)
+        let h = Int((Double(image.height) * Double(w) / Double(image.width)).rounded())
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        if !ink.isEmpty {
+            ctx.translateBy(x: 0, y: CGFloat(h))
+            ctx.scaleBy(x: 1, y: -1)
+            Board.paintInk(ink, in: ctx, scale: CGFloat(w) / screenWidth)
+        }
+        guard let out = ctx.makeImage() else { return nil }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, out, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        return CGImageDestinationFinalize(dest) ? data as Data : nil
+    }
+
     func jpeg(quality: Double = 0.78) -> Data? {
         guard let pb = latestBuffer() else { return nil }
         var image: CGImage?

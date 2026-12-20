@@ -528,6 +528,153 @@ final class Pilot: ObservableObject {
 
     private func ms(_ a: Date, _ b: Date) -> Int { Int(b.timeIntervalSince(a) * 1000) }
 
+    // MARK: voice tools. One action each: Gemini plans, Holo on the HP finds the target, Safety still asks.
+
+    /// Shows the panel when an action needs the user's yes while the panel is hidden (voice mode).
+    var reveal: () -> Void = {}
+
+    /// Where a target named in words is on the screen, checked by the yes/no crop; never clicks.
+    func locate(_ target: String) async -> Result<CGPoint, PilotError> {
+        guard !target.isEmpty else { return .failure(.message("not visible: no target given")) }
+        do {
+            try await brain.ensure { _ in }
+            try await screen.start()
+            _ = await screen.settle(since: Date().addingTimeInterval(-0.3), expect: 0.2)
+            guard let frame = screen.jpeg() else { return .failure(.message("no screen image")) }
+            let p = try await brain.ground(frame: frame, target: target)
+            let v = try await brain.verify(frame: frame, x: p.x, y: p.y, target: target)
+            guard v.p >= Brain.sure else { return .failure(.message("not visible: \(target)")) }
+            return .success(exec.point(p.x, p.y))
+        } catch let e as PilotError {
+            return .failure(e)
+        } catch {
+            return .failure(.message(error.localizedDescription))
+        }
+    }
+
+    /// Asks Nie / Pozwól in the panel when Safety flags an action; true when allowed.
+    private func allowed(_ action: Action, at: CGPoint?, task: String) async -> Bool? {
+        let check = Safety.check(action, at: at, task: task)
+        if check.risk == .password { return nil }
+        guard check.risk != .none else { return true }
+        reveal()
+        mode = "HOLD"
+        phase = .confirming(check.label)
+        let ok = await withCheckedContinuation { c in confirmation = c }
+        phase = .idle
+        mode = ""
+        return ok
+    }
+
+    private func acting<T>(_ body: () async throws -> T) async rethrows -> T {
+        engaged = true
+        defer { engaged = false }
+        return try await body()
+    }
+
+    /// Gives the user's app back the keyboard before keys or text go out (G-Pilot itself must never receive them).
+    var giveBack: () -> Void = {}
+
+    private func userAppInFront() async {
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier else { return }
+        giveBack()
+        for _ in 0..<15 where NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Bundle.main.bundleIdentifier {
+            try? await Task.sleep(nanoseconds: 40_000_000)
+        }
+    }
+
+    func toolQuit(_ name: String) async -> String {
+        guard let (url, label) = Apps.find(name),
+              let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleURL?.standardizedFileURL == url.standardizedFileURL }) else {
+            return "\(name) is not running"
+        }
+        if app.bundleIdentifier == Bundle.main.bundleIdentifier { return "refused: that is G-Pilot itself" }
+        app.terminate()
+        return "asked \(label) to quit"
+    }
+
+    func toolOpen(_ name: String) async -> String {
+        guard let (url, label) = Apps.find(name) else { return "no app named \(name) on this Mac" }
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            return "opened \(label)"
+        } catch {
+            return "could not open \(label): \(error.localizedDescription)"
+        }
+    }
+
+    func toolClick(_ target: String, kind: String) async -> String {
+        let p: CGPoint
+        switch await locate(target) {
+        case .success(let q): p = q
+        case .failure(let e): return e.text
+        }
+        let action: Action = kind == "double" ? .doubleClick(element: target, x: 0, y: 0)
+            : kind == "right" ? .rightClick(element: target, x: 0, y: 0) : .click(element: target, x: 0, y: 0)
+        guard let ok = await allowed(action, at: p, task: target) else { return "refused: password field, the user types it" }
+        guard ok else { return "refused by the user" }
+        do {
+            try await acting {
+                marker.show(at: exec.current())
+                defer { marker.hide() }
+                try await exec.click(p, count: kind == "double" ? 2 : 1, right: kind == "right")
+            }
+            _ = await screen.settle(since: Date(), expect: 0.8)
+            return "clicked \(target)"
+        } catch {
+            return "click failed: \((error as? PilotError)?.text ?? error.localizedDescription)"
+        }
+    }
+
+    func toolType(_ text: String, enter: Bool) async -> String {
+        guard let ok = await allowed(.write(text: text, enter: enter), at: nil, task: text) else {
+            return "refused: this is a password field or a password, the user types it"
+        }
+        guard ok else { return "refused by the user" }
+        await userAppInFront()
+        do {
+            try await acting {
+                try await exec.type(text)
+                if enter { try await exec.key("enter") }
+            }
+            return "typed \(text.count) characters" + (enter ? " and pressed enter" : "")
+        } catch {
+            return "typing failed: \((error as? PilotError)?.text ?? error.localizedDescription)"
+        }
+    }
+
+    func toolKey(_ keys: String) async -> String {
+        let combo = Direct.keyCombo(Direct.fold(keys)) ?? keys.lowercased().replacingOccurrences(of: " ", with: "")
+        guard let ok = await allowed(.key(combo: combo), at: nil, task: keys) else { return "refused" }
+        guard ok else { return "refused by the user" }
+        await userAppInFront()
+        do {
+            try await acting { try await exec.key(combo) }
+            _ = await screen.settle(since: Date(), expect: 0.5)
+            return "pressed \(combo)"
+        } catch {
+            return "unknown key \(keys)"
+        }
+    }
+
+    func toolScroll(_ direction: String, amount: Int, target: String) async -> String {
+        var at = CGPoint(x: exec.screen.midX, y: exec.screen.midY)
+        if !target.isEmpty {
+            switch await locate(target) {
+            case .success(let q): at = q
+            case .failure(let e): return e.text
+            }
+        }
+        do {
+            try await acting { try await exec.scroll(at: at, direction: direction.isEmpty ? "down" : direction, amount: max(1, min(15, amount))) }
+            _ = await screen.settle(since: Date(), expect: 0.4)
+            return "scrolled \(direction)"
+        } catch {
+            return "scroll failed"
+        }
+    }
+
     func quit() {
         loop?.cancel()
         screen.stop()

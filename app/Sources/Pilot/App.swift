@@ -1,5 +1,6 @@
 // G-Pilot: app entry, menus, shortcut and lifecycle.
 import AppKit
+import Carbon
 
 @main
 @MainActor
@@ -19,12 +20,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pilot: Pilot!
     private var panel: PanelController!
     private var hotkey: Hotkey?
+    private var voiceKey: Hotkey?
+    private var drawKey: Hotkey?
+    private var board: Board!
+    private var voice: Voice!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         pilot = Pilot()
         panel = PanelController(pilot: pilot)
         NSApp.mainMenu = menu()
         hotkey = Hotkey { [weak self] in MainActor.assumeIsolated { self?.panel.toggle() } }
+        board = Board()
+        voice = Voice(pilot: pilot, board: board)
+        voice.say = { [weak self] text in
+            self?.pilot.phase = .done(text)
+            self?.panel.show()
+        }
+        pilot.reveal = { [weak self] in self?.panel.show() }
+        pilot.giveBack = { [weak self] in self?.panel.handBack() }
+        voiceKey = Hotkey(id: 2, key: kVK_ANSI_V) { [weak self] in MainActor.assumeIsolated { self?.voice.toggle() } }
+        drawKey = Hotkey(id: 3, key: kVK_ANSI_D) { [weak self] in MainActor.assumeIsolated { self?.board.toggleDrawing() } }
         panel.show()
         NSApp.activate()
     }
@@ -52,6 +67,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             case "stop":
                 pilot.stop()
+            case "say":
+                if let t = items.first(where: { $0.name == "text" })?.value, !t.isEmpty {
+                    panel.handBack()
+                    Task { await voice.type(t) }
+                }
+            case "listen":
+                switch items.first(where: { $0.name == "on" })?.value {
+                case "1": voice.set(true)
+                case "0": voice.set(false)
+                default: voice.toggle()
+                }
             case "access":
                 panel.show()
                 pilot.requestAccess()
@@ -67,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        voice.stop()
         pilot.quit()
     }
 
@@ -75,6 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Pokaż Pilota", action: #selector(showPanel), keyEquivalent: "p").target = self
+        appMenu.addItem(withTitle: "Słuchaj / przestań (⌃⌥V)", action: #selector(toggleVoice), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Rysuj / przestań (⌃⌥D)", action: #selector(toggleDraw), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: "Wyczyść tablicę", action: #selector(clearBoard), keyEquivalent: "").target = self
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Zakończ G-Pilot", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
@@ -92,4 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showPanel() { panel.show() }
+    @objc private func toggleVoice() { voice.toggle() }
+    @objc private func toggleDraw() { board.toggleDrawing() }
+    @objc private func clearBoard() { board.clear() }
 }

@@ -37,6 +37,7 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>fun.gzowo.gpilot</string><key>CFBundleURLSchemes</key><array><string>gpilot</string></array></dict></array>
+<key>NSMicrophoneUsageDescription</key><string>G-Pilot słucha Twoich poleceń głosowych, gdy włączysz słuchanie (⌃⌥V).</string>
 <key>NSHumanReadableCopyright</key><string>Gzowo Labs</string>
 </dict></plist>
 PLIST
