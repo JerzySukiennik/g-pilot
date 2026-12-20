@@ -184,6 +184,8 @@ final class Pilot: ObservableObject {
                 }
             }
             switch cmd {
+            case .web(let url, _):
+                NSWorkspace.shared.open(url)
             case .open(let url, _):
                 _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
             case .quit(let app, _):

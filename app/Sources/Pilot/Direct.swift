@@ -4,6 +4,8 @@ import AppKit
 enum Direct {
     enum Command {
         case open(URL, String)
+        /// A web service in the default browser (Apogee): Gmail, YouTube and so on.
+        case web(URL, String)
         case quit(NSRunningApplication, String)
         case key(String)
         case write(String)
@@ -12,6 +14,7 @@ enum Direct {
         var label: String {
             switch self {
             case .open(_, let n): return "Otwieram \(n)"
+            case .web(_, let n): return "Otwieram \(n) w przeglądarce"
             case .quit(_, let n): return "Zamykam \(n)"
             case .key(let c): return "Naciskam \(c)"
             case .write(let t): return "Piszę „\(t)”"
@@ -62,8 +65,9 @@ enum Direct {
         if let r = rest(f, after: ["pokaz", "otworz", "wlacz", "show", "open"]) ?? (settings.contains(f) ? f : nil), settings.contains(r) {
             return .key("cmd+,")
         }
-        if let r = rest(f, after: ["otworz", "uruchom", "wlacz", "odpal", "open", "launch", "start"]) {
-            let name = strip(r, ["aplikacje", "aplikacja", "apke", "apka", "program", "the", "app"])
+        if let r = rest(f, after: ["otworz", "uruchom", "wlacz", "odpal", "open", "launch", "start", "pokaz", "wejdz na", "przejdz na", "go to"]) {
+            let name = strip(r, ["aplikacje", "aplikacja", "apke", "apka", "program", "the", "app", "strone", "stronke", "mi"])
+            if let (url, label) = Web.find(name) { return .web(url, label) }
             if let (url, label) = Apps.find(name) { return .open(url, label) }
             return nil
         }
@@ -131,6 +135,36 @@ enum Direct {
             out.append(k)
         }
         return out.joined(separator: "+")
+    }
+}
+
+/// Web services that open in the browser rather than in an app (Jurek: "powinien otwierać w przeglądarce rzeczy").
+enum Web {
+    static let sites: [(names: [String], label: String, url: String)] = [
+        (["gmail", "gmaila", "gmailu", "poczte", "poczta", "maile", "maila", "skrzynke", "mail"], "Gmail", "https://mail.google.com/"),
+        (["youtube", "youtuba", "jutuba", "yt"], "YouTube", "https://www.youtube.com/"),
+        (["kalendarz google", "google kalendarz", "google calendar"], "Kalendarz Google", "https://calendar.google.com/"),
+        (["dysk", "dysk google", "google drive", "drive"], "Dysk Google", "https://drive.google.com/"),
+        (["chatgpt", "chat gpt", "czat gpt"], "ChatGPT", "https://chatgpt.com/"),
+        (["github", "githuba"], "GitHub", "https://github.com/"),
+        (["instagram", "instagrama", "insta"], "Instagram", "https://www.instagram.com/"),
+        (["facebook", "facebooka", "fejsa"], "Facebook", "https://www.facebook.com/"),
+        (["mapy google", "google maps", "mapy"], "Mapy Google", "https://maps.google.com/"),
+        (["tlumacz", "tlumacza", "google translate"], "Tłumacz Google", "https://translate.google.com/"),
+        (["librus", "librusa", "dziennik"], "Librus", "https://portal.librus.pl/"),
+        (["gzowo", "gzowo labs", "gzowo.fun"], "Gzowo Labs", "https://gzowo.fun/"),
+        (["google"], "Google", "https://www.google.com/"),
+    ]
+
+    static func find(_ query: String) -> (URL, String)? {
+        let q = Direct.fold(query)
+        if let s = sites.first(where: { $0.names.contains(q) }), let u = URL(string: s.url) { return (u, s.label) }
+        // "youtube.com", "https://…": a written address opens as it is.
+        if q.range(of: #"^(https?://)?[a-z0-9-]+(\.[a-z0-9-]+)+(/\S*)?$"#, options: .regularExpression) != nil,
+           let u = URL(string: q.hasPrefix("http") ? q : "https://" + q) {
+            return (u, u.host ?? q)
+        }
+        return nil
     }
 }
 

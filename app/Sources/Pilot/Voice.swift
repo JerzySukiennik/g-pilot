@@ -324,7 +324,7 @@ final class Voice: ObservableObject {
             self.board.busy = ""
             // After anything that changes the screen, send what it looks like now together with the result:
             // realtime frames lag, and without this the model pressed "next month" twice before seeing the first.
-            let acted = calls.contains { ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file", "reveal_folder"].contains($0.name) }
+            let acted = calls.contains { ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file", "reveal_folder", "open_url", "compose_email"].contains($0.name) }
             if acted, self.on {
                 _ = await self.pilot.screen.settle(since: Date(), expect: 0.35)
                 if let jpeg = self.pilot.screen.liveJPEG(width: 1440, ink: self.board.strokes.map(\.points), screenWidth: self.board.screen.width, quality: 0.7) {
@@ -338,7 +338,7 @@ final class Voice: ObservableObject {
 
     private func run(_ c: Live.Call) async -> String {
         func s(_ k: String) -> String { (c.args[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
-        let acts = ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file", "reveal_folder"]
+        let acts = ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file", "reveal_folder", "open_url", "compose_email"]
         if acts.contains(c.name) {
             let sig = c.name + "|" + s("target") + s("keys") + s("name") + s("text").prefix(40)
             let tries = recent.suffix(6).filter { $0 == sig }.count
@@ -414,6 +414,23 @@ final class Voice: ObservableObject {
             o.arguments = c.name == "reveal_file" ? ["-R", url.path] : [url.path]
             try? o.run()
             return (c.name == "reveal_file" ? "shown in Finder: " : "opened: ") + Files.describe([url])
+        case "open_url":
+            var raw = s("url")
+            if !raw.hasPrefix("http") { raw = "https://" + raw }
+            guard let url = URL(string: raw), ["http", "https"].contains(url.scheme ?? "") else { return "not a web address: \(s("url"))" }
+            NSWorkspace.shared.open(url)
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            return "opened \(url.absoluteString) in the browser"
+        case "compose_email":
+            // Gmail's compose window with everything filled in; sending stays a click on Wyślij, which needs a yes.
+            var c = URLComponents(string: "https://mail.google.com/mail/")!
+            c.queryItems = [URLQueryItem(name: "view", value: "cm"), URLQueryItem(name: "fs", value: "1"),
+                            URLQueryItem(name: "to", value: s("to")), URLQueryItem(name: "su", value: s("subject")),
+                            URLQueryItem(name: "body", value: s("body"))]
+            guard let url = c.url else { return "could not build the Gmail link" }
+            NSWorkspace.shared.open(url)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            return "Gmail compose opened in the browser with the recipient, subject and text filled in; nothing is sent. To send, click Wyślij/Send (the user confirms)."
         case "reveal_folder":
             let want = Direct.fold(s("name"))
             let all = Files.projects()
@@ -515,6 +532,7 @@ final class Voice: ObservableObject {
     12. Miejsce na ekranie (lewo/prawo/góra) dopisuj do opisu celu tylko, gdy jesteś pewny. Gdy wynik to "not visible", opisz cel samym widocznym tekstem albo ikoną, bez miejsca.
     13. Gdy reveal_file albo open_file zwraca kilka plików, wybierz ten, o który chodzi użytkownikowi (np. "folder Michaela Jacksona" to ten z Motown 25) i wywołaj je ponownie z path. Jeśli nie da się zgadnąć, zapytaj przez ask, podając 2-3 nazwy folderów.
     14. Zamykaj tylko aplikacje, które użytkownik nazwał.
+    14a. Serwisy internetowe otwierasz w przeglądarce przez open_url, nie w aplikacjach: maile to Gmail w przeglądarce (nie aplikacja Mail), a nowy mail piszesz przez compose_email (adresat, temat, treść), potem pokazujesz go użytkownikowi; YouTube, Kalendarz Google, Dysk, ChatGPT, GitHub, Instagram też w przeglądarce.
     15. Jeśli aplikacja pokazuje logowanie, dodawanie konta albo prośbę o hasło (np. Mail bez konta pokazuje "Add Account"), przerwij: nie wpisuj tam nic, zamknij to okno (press_keys esc) i zapytaj przez ask, jak ma to zrobić.
     16. Wysłanie wiadomości, maila albo posta zawsze potwierdza użytkownik w okienku G-Pilota; przygotuj wszystko, a na końcu poproś o zgodę.
     9. Na tablicy piszesz po polsku, krótko i konkretnie, chyba że użytkownik chce inaczej. Kod piszesz w edytorze przez type_text, nie na tablicy.
@@ -534,6 +552,10 @@ final class Voice: ObservableObject {
             ["name": "quit_app", "description": "Quit a Mac app by name. Use this to close an app, never cmd+q.", "parameters": obj(["name": str], ["name"])],
             ["name": "reveal_file", "description": "Show a file in a new Finder window, found by its file name anywhere in the user's home folder. Use this instead of clicking links or menus.",
              "parameters": obj(["name": ["type": "STRING", "description": "File name, e.g. README.md"], "hint": ["type": "STRING", "description": "Words from the folder path the user means (project or folder name), e.g. G-Pilot or Motown 25"], "path": ["type": "STRING", "description": "Exact path from an earlier result, when choosing among several files"]], ["name"])],
+            ["name": "open_url", "description": "Open a web address in the user's browser (Apogee). Use it for web services: Gmail, YouTube, Google Calendar, Drive, ChatGPT, GitHub, Instagram and any site.",
+             "parameters": obj(["url": str], ["url"])],
+            ["name": "compose_email", "description": "Open a new Gmail message in the browser with recipient, subject and body filled in. It does not send.",
+             "parameters": obj(["to": str, "subject": str, "body": str], ["to"])],
             ["name": "reveal_folder", "description": "Open one of the user's project folders in Finder by its name (e.g. Motown 25, G-Pilot).",
              "parameters": obj(["name": str], ["name"])],
             ["name": "open_file", "description": "Open a file in its default app, found by its file name in the user's home folder.",

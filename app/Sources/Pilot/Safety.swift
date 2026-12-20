@@ -114,7 +114,10 @@ enum Safety {
                     return SafetyCheck(risk: .delete, label: "Wybrać „\(item)” z menu w \(appName)?")
                 }
             }
-            if (k == "enter" || k == "return" || k == "cmd+enter" || k == "cmd+return") && inMessenger {
+            if k == "cmd+enter" || k == "cmd+return" || k == "ctrl+enter" {
+                return SafetyCheck(risk: .send, label: "Nacisnąć \(c) w \(appName)? To zwykle wysyła.")
+            }
+            if (k == "enter" || k == "return") && inMessenger {
                 return SafetyCheck(risk: .send, label: "Nacisnąć Enter w \(appName). To może wysłać wiadomość.")
             }
             if k == "cmd+q" || k == "command+q" {
