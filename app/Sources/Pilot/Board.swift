@@ -19,6 +19,10 @@ final class Board: ObservableObject {
         var origin: CGPoint
         var width: CGFloat
         var place: Place?
+        /// Written in dark ink because the background under it is light (decided once, when it appears).
+        var light = false
+        /// The thing a question is about; an arrow points from the text to it.
+        var anchor: CGPoint?
     }
 
     struct Mark: Identifiable {
@@ -27,6 +31,7 @@ final class Board: ObservableObject {
         let kind: Kind
         let at: CGPoint
         let label: String
+        var light = false
     }
 
     struct Stroke: Identifiable {
@@ -38,15 +43,21 @@ final class Board: ObservableObject {
     @Published private(set) var blocks: [Block] = []
     @Published private(set) var marks: [Mark] = []
     @Published private(set) var strokes: [Stroke] = []
-    @Published var listening = false { didSet { refresh() } }
+    @Published var listening = false { didSet { LookState.shared.listening = listening; refresh() } }
     @Published var heard = ""
     @Published var busy = ""
     @Published private(set) var drawing = false
     private var counter = 0
     private lazy var window = BoardWindow(board: self)
 
-    static let accent = Color(red: 1, green: 0xB5 / 255, blue: 0x47 / 255)
-    static let ink = Color(red: 1, green: 0x4F / 255, blue: 0xA3 / 255)
+    static let ink = Look.user
+    /// True when the screen under a rect (global points) is light; wired to the live frames in App.
+    var isLight: (CGRect) -> Bool = { _ in false }
+    /// Microphone level 0...1 for the pill's bars (kept out of @Published so the board does not redraw with it).
+    var level: Float {
+        get { LookState.shared.level }
+        set { LookState.shared.level = newValue }
+    }
 
     var screen: CGRect { CGDisplayBounds(CGMainDisplayID()) }
 
@@ -58,14 +69,19 @@ final class Board: ObservableObject {
     // MARK: layout
 
     private func height(of b: Block) -> CGFloat {
-        let perLine: CGFloat = 25
-        let chars = max(18, Int((b.width - 40) / 9.2))
-        func lines(_ s: String) -> CGFloat { CGFloat(max(1, Int(ceil(Double(s.count) / Double(chars))))) }
-        switch b.kind {
-        case .note(let t), .question(let t): return 30 + lines(t) * perLine
-        case .list(let title, let items, _):
-            return 46 + (title.isEmpty ? 0 : 30) + items.reduce(0) { $0 + lines($1) * perLine + 8 }
+        func h(_ text: String, _ size: CGFloat, _ width: CGFloat) -> CGFloat {
+            CGFloat(Look.lines(text, size: size, width: width).count) * Look.lineHeight(size)
         }
+        switch b.kind {
+        case .note(let t): return h(t, 20, b.width)
+        case .question(let t): return h(t, 21, b.width)
+        case .list(let title, let items, _):
+            return (title.isEmpty ? 0 : h(title, 27, b.width) + 6) + items.reduce(0) { $0 + h($1, 20, b.width - 28) }
+        }
+    }
+
+    private func decideInk(_ b: inout Block) {
+        b.light = isLight(CGRect(x: b.origin.x, y: b.origin.y, width: b.width, height: height(of: b)))
     }
 
     private func origin(width: CGFloat, height h: CGFloat, place: Place, near: CGPoint?) -> CGPoint {
@@ -98,6 +114,7 @@ final class Board: ObservableObject {
         }
         var b = Block(id: id ?? newID("note"), kind: .note(text), origin: .zero, width: text.count > 120 ? 440 : 360, place: near == nil ? place : nil)
         b.origin = origin(width: b.width, height: height(of: b), place: place, near: near)
+        decideInk(&b)
         blocks.append(b)
         refresh()
         return b.id
@@ -114,6 +131,7 @@ final class Board: ObservableObject {
         }
         var b = Block(id: id ?? newID("list"), kind: .list(title: title, items: items, done: []), origin: .zero, width: 380, place: near == nil ? place : nil)
         b.origin = origin(width: b.width, height: height(of: b), place: place, near: near)
+        decideInk(&b)
         blocks.append(b)
         refresh()
         return b.id
@@ -124,7 +142,7 @@ final class Board: ObservableObject {
         guard let i = blocks.firstIndex(where: { $0.id == id }), case .list(let t, let items, var d) = blocks[i].kind,
               index >= 1, index <= items.count else { return false }
         if done { d.insert(index - 1) } else { d.remove(index - 1) }
-        withAnimation(.easeInOut(duration: 0.45)) { blocks[i].kind = .list(title: t, items: items, done: d) }
+        blocks[i].kind = .list(title: t, items: items, done: d)
         return true
     }
 
@@ -139,6 +157,14 @@ final class Board: ObservableObject {
         clearQuestions()  // one question at a time
         var b = Block(id: newID("ask"), kind: .question(text), origin: .zero, width: 320, place: near == nil ? .center : nil)
         b.origin = origin(width: b.width, height: height(of: b), place: .center, near: near)
+        if let p = near {
+            // Written under the thing it asks about (above when there is no room), with an arrow up to it.
+            let s = screen, h = height(of: b)
+            let x = min(max(16, p.x - 24), s.maxX - b.width - 16)
+            b.origin = CGPoint(x: x, y: p.y + 40 + h < s.maxY - 110 ? p.y + 40 : p.y - 40 - h)
+        }
+        b.anchor = near
+        decideInk(&b)
         blocks.append(b)
         refresh()
         return b.id
@@ -146,7 +172,8 @@ final class Board: ObservableObject {
 
     @discardableResult
     func circle(at p: CGPoint, label: String = "", radius: CGFloat = 34) -> String {
-        let m = Mark(id: newID("circle"), kind: .circle(radius: radius), at: p, label: label)
+        var m = Mark(id: newID("circle"), kind: .circle(radius: radius), at: p, label: label)
+        m.light = isLight(CGRect(x: p.x - radius * 1.3, y: p.y - radius, width: radius * 2.6, height: radius * 2))
         marks.append(m)
         refresh()
         return m.id
@@ -158,7 +185,8 @@ final class Board: ObservableObject {
         // Come in from the side with more room, slightly from above, so the label sits in free space.
         let dx: CGFloat = p.x > s.midX ? -170 : 170
         let dy: CGFloat = p.y > s.midY ? -110 : 110
-        let m = Mark(id: newID("arrow"), kind: .arrow(from: CGPoint(x: p.x + dx, y: p.y + dy)), at: p, label: label)
+        var m = Mark(id: newID("arrow"), kind: .arrow(from: CGPoint(x: p.x + dx, y: p.y + dy)), at: p, label: label)
+        m.light = isLight(CGRect(x: min(p.x, p.x + dx), y: min(p.y, p.y + dy), width: abs(dx), height: abs(dy)))
         marks.append(m)
         refresh()
         return m.id
@@ -233,7 +261,7 @@ final class Board: ObservableObject {
     /// Draws the user's ink onto a captured frame (CG context with a top-left origin, `scale` = frame px per screen pt),
     /// so the agent sees what the user drew. The board itself stays out of the frames.
     nonisolated static func paintInk(_ strokes: [[CGPoint]], in ctx: CGContext, scale: CGFloat) {
-        ctx.setStrokeColor(CGColor(red: 1, green: 0.31, blue: 0.64, alpha: 1))
+        ctx.setStrokeColor(Look.userCG)
         ctx.setLineWidth(max(3, 4 * scale))
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
@@ -287,31 +315,33 @@ final class BoardWindow: NSPanel {
     }
 }
 
-// MARK: views
+// MARK: views ("Czarny i cichy", design/SPEC.md: written straight on the screen, no plates, no status text)
 
 struct BoardView: View {
     @ObservedObject var board: Board
+    @ObservedObject private var look = LookState.shared
     @State private var inStroke = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.clear
-            ForEach(board.strokes) { s in
-                InkPath(points: s.points)
-                    .stroke(Board.ink, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
-                    .shadow(color: .black.opacity(0.5), radius: 2)
-            }
+            ForEach(board.strokes) { s in UserInk(points: s.points) }
             ForEach(board.marks) { m in MarkView(mark: m) }
+            ForEach(board.blocks) { b in
+                if case .question = b.kind, let a = b.anchor {
+                    DrawnArrow(from: questionTail(b, to: a), to: a, light: b.light)
+                }
+            }
             ForEach(board.blocks) { b in
                 BlockView(block: b)
                     .frame(width: b.width, alignment: .leading)
                     .offset(x: b.origin.x, y: b.origin.y)
-                    .transition(.opacity.combined(with: .offset(y: 8)))
+                    .transition(.opacity)
             }
             if board.drawing {
-                RoundedRectangle(cornerRadius: 0).strokeBorder(Board.ink.opacity(0.55), lineWidth: 3).allowsHitTesting(false)
+                Rectangle().strokeBorder(Look.user.opacity(0.45), lineWidth: 2).allowsHitTesting(false)
             }
-            Pill(board: board)
+            Pill(board: board, hidden: look.panelVisible)
         }
         .contentShape(Rectangle())
         .gesture(board.drawing ? DragGesture(minimumDistance: 0)
@@ -320,7 +350,7 @@ struct BoardView: View {
                 inStroke = true
             }
             .onEnded { _ in inStroke = false } : nil)
-        .animation(.easeOut(duration: 0.22), value: board.blocks.count)
+        .animation(.easeOut(duration: 0.3), value: board.blocks.count)
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
@@ -328,76 +358,42 @@ struct BoardView: View {
             }
         }
     }
+
+    /// Where a question's arrow starts: the edge of the text nearest to the thing it asks about.
+    private func questionTail(_ b: Board.Block, to a: CGPoint) -> CGPoint {
+        let x = min(max(a.x + 18, b.origin.x + 12), b.origin.x + 140)
+        return a.y < b.origin.y ? CGPoint(x: x, y: b.origin.y - 6) : CGPoint(x: x, y: b.origin.y + 34)
+    }
 }
 
+/// The one capsule at the bottom of the screen: bars while Jurek speaks, dots while the pilot works quietly,
+/// a pink dot while he draws. No words about what the pilot is doing.
 private struct Pill: View {
     @ObservedObject var board: Board
-    @State private var pulse = false
+    let hidden: Bool
 
     var body: some View {
-        let text = board.drawing ? "Rysujesz · ⌃⌥D kończy" : !board.busy.isEmpty ? board.busy : board.listening ? "Słucham" : ""
-        if !text.isEmpty {
-            HStack(spacing: 10) {
-                Circle()
-                    .fill(board.drawing ? Board.ink : Board.accent)
-                    .frame(width: 8, height: 8)
-                    .scaleEffect(pulse ? 1.25 : 0.85)
-                    .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulse)
-                    .onAppear { pulse = true }
-                Text(text).font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(.white)
-                if board.listening && !board.heard.isEmpty && !board.drawing {
-                    Text(board.heard.suffix(70))
-                        .font(.system(size: 13, weight: .regular, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.55))
-                        .lineLimit(1)
+        let visible = !hidden && (board.listening || board.drawing || !board.busy.isEmpty)
+        let screen = NSScreen.screens.first
+        let dock = (screen?.visibleFrame.minY ?? 0) - (screen?.frame.minY ?? 0)
+        ZStack {
+            if visible {
+                Capsule30 {
+                    if board.drawing {
+                        HStack(spacing: 7) {
+                            Circle().fill(Look.user).frame(width: 8, height: 8)
+                            Text("Rysujesz").font(Look.font(13)).foregroundStyle(.white)
+                        }
+                    } else {
+                        VoiceBars(live: board.listening)
+                    }
                 }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Capsule().fill(Color.black.opacity(0.82)))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
-            .frame(maxWidth: 620)
-            .position(x: board.screen.midX, y: 52)
-            .allowsHitTesting(false)
-            .transition(.opacity)
-        }
-    }
-}
-
-private struct InkPath: Shape {
-    let points: [CGPoint]
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        guard let first = points.first else { return p }
-        p.move(to: first)
-        for q in points.dropFirst() { p.addLine(to: q) }
-        return p
-    }
-}
-
-private struct Typed: View {
-    let text: String
-    var delay: Double = 0
-    var font: Font = .system(size: 17, weight: .medium, design: .rounded)
-    var color: Color = .white
-    @State private var shown = 0
-
-    var body: some View {
-        // The full text lays out the size from the start; the visible part grows over it, so nothing jumps.
-        ZStack(alignment: .topLeading) {
-            Text(text).font(font).opacity(0)
-            Text(String(text.prefix(shown))).font(font).foregroundStyle(color)
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .task(id: text) {
-            if shown >= text.count { return }
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            let step = max(1, text.count / 60)
-            while shown < text.count {
-                shown = min(text.count, shown + step)
-                try? await Task.sleep(nanoseconds: 14_000_000)
+                .transition(.opacity.combined(with: .offset(y: 8)))
             }
         }
+        .animation(Look.out(0.35), value: visible)
+        .position(x: board.screen.midX, y: board.screen.height - dock - 24 - 15)
+        .allowsHitTesting(false)
     }
 }
 
@@ -408,116 +404,40 @@ private struct BlockView: View {
         Group {
             switch block.kind {
             case .note(let t):
-                Typed(text: t)
+                Written(paragraphs: [Paragraph(text: t, size: 20)], width: block.width, light: block.light)
             case .question(let t):
-                HStack(alignment: .top, spacing: 10) {
-                    Text("?").font(.system(size: 20, weight: .heavy, design: .rounded)).foregroundStyle(Board.accent)
-                    Typed(text: t)
-                }
+                Written(paragraphs: [Paragraph(text: t, size: 21)], width: block.width, light: block.light)
             case .list(let title, let items, let done):
-                VStack(alignment: .leading, spacing: 8) {
-                    if !title.isEmpty {
-                        Typed(text: title, font: .system(size: 13, weight: .bold, design: .rounded), color: Board.accent)
-                            .textCase(.uppercase)
-                    }
-                    ForEach(Array(items.enumerated()), id: \.offset) { i, item in
-                        Row(index: i + 1, text: item, done: done.contains(i), delay: Double(i) * 0.18)
-                    }
-                }
+                Written(paragraphs: (title.isEmpty ? [] : [Paragraph(text: title, size: 27, gapAfter: 6)])
+                            + items.enumerated().map { Paragraph(text: $0.element, size: 20, number: $0.offset + 1, done: done.contains($0.offset)) },
+                        width: block.width, light: block.light)
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.black.opacity(0.8)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.09)))
-        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
         .allowsHitTesting(false)
-    }
-}
-
-private struct Row: View {
-    let index: Int
-    let text: String
-    let done: Bool
-    let delay: Double
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(done ? "✓" : "\(index).")
-                .font(.system(size: 14, weight: .bold, design: .rounded))
-                .foregroundStyle(done ? Board.accent : .white.opacity(0.5))
-                .frame(width: 22, alignment: .trailing)
-            Typed(text: text, delay: delay)
-                .opacity(done ? 0.45 : 1)
-                .overlay(alignment: .leading) {
-                    Capsule()
-                        .fill(Board.accent)
-                        .frame(height: 2.5)
-                        .scaleEffect(x: done ? 1 : 0, anchor: .leading)
-                        .padding(.top, 2)
-                }
-        }
-        .animation(.easeInOut(duration: 0.45), value: done)
     }
 }
 
 private struct MarkView: View {
     let mark: Board.Mark
-    @State private var drawn: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             switch mark.kind {
             case .circle(let r):
-                Circle()
-                    .trim(from: 0, to: drawn)
-                    .stroke(Board.accent, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                    .rotationEffect(.degrees(-100))
-                    .frame(width: r * 2, height: r * 2)
-                    .shadow(color: .black.opacity(0.6), radius: 3)
-                    .position(mark.at)
-                if !mark.label.isEmpty { label.position(x: mark.at.x, y: mark.at.y + r + 22) }
+                DrawnRing(center: mark.at, rx: r * 1.18 + 6, ry: r * 0.86 + 4, light: mark.light)
+                if !mark.label.isEmpty { label(at: CGPoint(x: mark.at.x, y: mark.at.y + r + 30)) }
             case .arrow(let from):
-                ArrowShape(from: from, to: mark.at)
-                    .trim(from: 0, to: drawn)
-                    .stroke(Board.accent, style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
-                    .shadow(color: .black.opacity(0.6), radius: 3)
-                if !mark.label.isEmpty { label.position(x: from.x, y: from.y + (from.y < mark.at.y ? -22 : 22)) }
+                DrawnArrow(from: from, to: mark.at, light: mark.light)
+                if !mark.label.isEmpty { label(at: CGPoint(x: from.x, y: from.y + (from.y < mark.at.y ? -18 : 18))) }
             }
         }
         .allowsHitTesting(false)
-        .onAppear { withAnimation(.easeOut(duration: 0.5)) { drawn = 1 } }
     }
 
-    private var label: some View {
-        Text(mark.label)
-            .font(.system(size: 15, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(Color.black.opacity(0.8)))
-            .fixedSize()
-    }
-}
-
-private struct ArrowShape: Shape {
-    let from: CGPoint
-    let to: CGPoint
-
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        let dx = to.x - from.x, dy = to.y - from.y
-        let len = max(1, hypot(dx, dy))
-        // Stop short of the target so the tip does not cover it, with a gentle bend.
-        let tip = CGPoint(x: to.x - dx / len * 14, y: to.y - dy / len * 14)
-        let ctrl = CGPoint(x: (from.x + tip.x) / 2 + dy / len * 30, y: (from.y + tip.y) / 2 - dx / len * 30)
-        p.move(to: from)
-        p.addQuadCurve(to: tip, control: ctrl)
-        let ang = atan2(tip.y - ctrl.y, tip.x - ctrl.x)
-        for side in [-1.0, 1.0] {
-            p.move(to: tip)
-            p.addLine(to: CGPoint(x: tip.x - 16 * cos(ang + side * 0.5), y: tip.y - 16 * sin(ang + side * 0.5)))
-        }
-        return p
+    private func label(at p: CGPoint) -> some View {
+        let w = min(320, Look.width(mark.label, size: 18) + 2)
+        return Written(paragraphs: [Paragraph(text: mark.label, size: 18)], width: w, light: mark.light)
+            .frame(width: w, alignment: .leading)
+            .position(p)
     }
 }

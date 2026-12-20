@@ -85,6 +85,31 @@ final class ScreenStream: NSObject, SCStreamOutput, SCStreamDelegate {
         return latest
     }
 
+    /// Mean luminance 0...1 of a rect (global screen points, top-left origin) in the latest frame, sampled on a coarse
+    /// grid; nil when no frame is streaming. Used to pick dark or light ink for what G-Pilot writes on the screen.
+    func luminance(in rect: CGRect, screenWidth: CGFloat) -> CGFloat? {
+        guard let pb = latestBuffer(), screenWidth > 0 else { return nil }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA, let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb), row = CVPixelBufferGetBytesPerRow(pb)
+        let k = CGFloat(w) / screenWidth
+        let r = CGRect(x: rect.minX * k, y: rect.minY * k, width: rect.width * k, height: rect.height * k)
+            .intersection(CGRect(x: 0, y: 0, width: w, height: h))
+        guard !r.isNull, r.width >= 1, r.height >= 1 else { return nil }
+        let px = base.assumingMemoryBound(to: UInt8.self)
+        var sum: CGFloat = 0, n: CGFloat = 0
+        let sx = max(1, Int(r.width) / 12), sy = max(1, Int(r.height) / 12)
+        for y in stride(from: Int(r.minY), to: Int(r.maxY), by: sy) {
+            for x in stride(from: Int(r.minX), to: Int(r.maxX), by: sx) {
+                let o = y * row + x * 4
+                sum += (0.0722 * CGFloat(px[o]) + 0.7152 * CGFloat(px[o + 1]) + 0.2126 * CGFloat(px[o + 2])) / 255
+                n += 1
+            }
+        }
+        return n > 0 ? sum / n : nil
+    }
+
     /// A smaller frame for Gemini Live (it downsizes video frames anyway) with the user's ink painted on top,
     /// so the agent sees what the user drew while G-Pilot's own windows stay out of the picture.
     func liveJPEG(width: Int = 1024, ink: [[CGPoint]], screenWidth: CGFloat, quality: Double = 0.6) -> Data? {

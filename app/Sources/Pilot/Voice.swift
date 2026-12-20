@@ -119,6 +119,7 @@ final class Voice: ObservableObject {
     private var holdSession = false
 
     private func heardAudio(_ pcm: Data, level: Float) {
+        board.level = forwarding ? level : 0  // the pill's bars follow the voice only while it is being sent
         if forwarding, let live { live.audio(pcm) } else if mic.running {
             pending.append(pcm)
             if pending.count > 100 { pending.removeFirst(pending.count - 100) }  // 10 s at most
