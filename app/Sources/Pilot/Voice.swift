@@ -18,6 +18,9 @@ final class Voice: ObservableObject {
     private var heardLine = ""
     private var restarts = 0
     private var vlog: RunLog?
+    /// Brakes for a model that keeps trying the same thing: signatures of recent actions and actions since Jurek last spoke.
+    private var recent: [String] = []
+    private var sinceHeard = 0
     var say: (String) -> Void = { _ in }
 
     static let models = ["gemini-4-live", "gemini-3.1-flash-live-preview"]
@@ -127,6 +130,8 @@ final class Voice: ObservableObject {
 
     private func heard(_ t: String) {
         lastActivity = Date()
+        sinceHeard = 0
+        recent = []
         heardLine = String((heardLine + t).suffix(160))
         board.heard = heardLine.trimmingCharacters(in: .whitespaces)
     }
@@ -179,6 +184,27 @@ final class Voice: ObservableObject {
 
     private func run(_ c: Live.Call) async -> String {
         func s(_ k: String) -> String { (c.args[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+        let acts = ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file"]
+        if acts.contains(c.name) {
+            let sig = c.name + "|" + s("target") + s("keys") + s("name") + s("text").prefix(40)
+            let tries = recent.suffix(6).filter { $0 == sig }.count
+            sinceHeard += 1
+            recent.append(sig)
+            if tries >= 2 {
+                return "stopped: you already did exactly this \(tries) times. Do not repeat it. Close any menu you opened (press_keys esc) and ask the user with ask."
+            }
+            if sinceHeard > 14 {
+                return "stopped: 14 actions without hearing the user. Ask the user with ask before doing more."
+            }
+        }
+        let t0 = Date()
+        let result = await perform(c)
+        vlog?.write(["tool": c.name, "args": c.args.mapValues { "\($0)" }, "ms": Int(Date().timeIntervalSince(t0) * 1000), "result": result])
+        return result
+    }
+
+    private func perform(_ c: Live.Call) async -> String {
+        func s(_ k: String) -> String { (c.args[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
         func i(_ k: String, _ d: Int) -> Int { (c.args[k] as? Int) ?? (c.args[k] as? Double).map { Int($0) } ?? d }
         func list(_ k: String) -> [String] { (c.args[k] as? [Any])?.compactMap { $0 as? String } ?? [] }
         func place() -> Board.Place { Board.Place(rawValue: s("place")) ?? .right }
@@ -190,12 +216,26 @@ final class Voice: ObservableObject {
             case .failure(let e): return (nil, e.text)
             }
         }
-        let t0 = Date()
-        defer { vlog?.write(["tool": c.name, "args": c.args.mapValues { "\($0)" }, "ms": Int(Date().timeIntervalSince(t0) * 1000)]) }
         switch c.name {
         case "open_app":
             board.busy = "Otwieram \(s("name"))"
             return await pilot.toolOpen(s("name"))
+        case "reveal_file", "open_file":
+            board.busy = (c.name == "reveal_file" ? "Szukam w Finderze: " : "Otwieram: ") + s("name")
+            let found = await Files.find(s("name"), hint: s("hint"))
+            guard let url = found.first else { return "no file named \(s("name")) in the home folder" }
+            let hint = s("hint").lowercased()
+            if !hint.isEmpty && !url.path.lowercased().contains(hint) {
+                return "no file named \(s("name")) in a folder matching \"\(s("hint"))\". G-Pilot may not have access to Downloads or Documents yet (macOS asks once); ask the user."
+            }
+            // `open -R` reliably opens a Finder window with the file selected and brings Finder forward;
+            // NSWorkspace.activateFileViewerSelecting did nothing when called from G-Pilot in the background.
+            let o = Process()
+            o.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            o.arguments = c.name == "reveal_file" ? ["-R", url.path] : [url.path]
+            try? o.run()
+            let others = found.count > 1 ? " (\(found.count - 1) other files have this name, e.g. \(Files.describe(Array(found.dropFirst()))); if the user meant another one, use hint)" : ""
+            return (c.name == "reveal_file" ? "shown in Finder: " : "opened: ") + Files.describe([url]) + others
         case "quit_app":
             board.busy = "Zamykam \(s("name"))"
             return await pilot.toolQuit(s("name"))
@@ -271,11 +311,14 @@ final class Voice: ObservableObject {
     1. Nigdy nic nie mówisz na głos i nie odpowiadasz słowami. Działasz wyłącznie przez narzędzia. Po wywołaniu narzędzi milczysz.
     2. Gdy użytkownik każe coś zrobić, zrób to narzędziami krok po kroku: open_app, quit_app, click, type_text, press_keys, scroll. Aplikację zamykasz przez quit_app, nigdy przez cmd+q. Po każdym kroku spójrz na ekran, zanim zrobisz następny.
     3. W click, circle, arrow i near opisz element słowami tak, jak go widać: jego tekst albo ikonę i miejsce na ekranie, np. "przycisk Zapisz w prawym dolnym rogu okna". Nie podawaj współrzędnych.
-    4. Nie piszesz ani nie rysujesz nic z własnej inicjatywy. Tablicy (write_note, write_list, circle, arrow) używasz tylko, gdy użytkownik o to prosi.
+    4. Nie piszesz ani nie rysujesz nic z własnej inicjatywy. Tablicy (write_note, write_list, circle, arrow) używasz tylko, gdy użytkownik o to prosi. Pytanie użytkownika ("co to jest?", "jak to działa?") to prośba: odpowiedz jedną krótką notatką write_note obok rzeczy, o którą pyta (near).
+    4a. Różowe linie na ekranie to rysunek użytkownika: pokazuje nimi, o co mu chodzi ("to", "ten plik").
+    4b. Pliki: żeby pokazać plik w Finderze, użyj reveal_file; żeby go otworzyć, open_file (nazwa pliku z rozszerzeniem, a w hint nazwa projektu, jeśli ją widać). Nie klikaj linków w czacie ani menu, żeby dostać się do pliku.
     5. Gdy wypisałeś listę na prośbę użytkownika i potem wykonujesz ją po kolei, po skończeniu każdego punktu odhacz go check_item.
     6. Gdy naprawdę musisz o coś zapytać, użyj ask z krótkim pytaniem, najlepiej przy elemencie, którego dotyczy (near). Nie pytaj o rzeczy oczywiste.
     7. Wynik narzędzia mówi, czy się udało. "not visible" znaczy, że elementu nie ma na ekranie: opisz go inaczej, przewiń albo zapytaj. "refused" znaczy, że użytkownik się nie zgodził: nie ponawiaj.
     8. Jeśli użytkownik mówi do kogoś innego albo niczego nie chce, nic nie rób.
+    8a. Jeśli coś nie wychodzi po 2 próbach, przestań: zamknij menu, które otworzyłeś (press_keys esc), i zapytaj przez ask. Nie poruszaj się po menu kontekstowym strzałkami i Enterem na ślepo.
     9. Na tablicy piszesz po polsku, krótko i konkretnie, chyba że użytkownik chce inaczej. Kod piszesz w edytorze przez type_text, nie na tablicy.
     """
 
@@ -291,6 +334,10 @@ final class Voice: ObservableObject {
         let tools: [[String: Any]] = [
             ["name": "open_app", "description": "Open or bring to front a Mac app by name.", "parameters": obj(["name": str], ["name"])],
             ["name": "quit_app", "description": "Quit a Mac app by name. Use this to close an app, never cmd+q.", "parameters": obj(["name": str], ["name"])],
+            ["name": "reveal_file", "description": "Show a file in a new Finder window, found by its file name anywhere in the user's home folder. Use this instead of clicking links or menus.",
+             "parameters": obj(["name": ["type": "STRING", "description": "File name with extension, e.g. README.md"], "hint": ["type": "STRING", "description": "Project or folder name if visible on the screen, e.g. G-Pilot"]], ["name"])],
+            ["name": "open_file", "description": "Open a file in its default app, found by its file name in the user's home folder.",
+             "parameters": obj(["name": ["type": "STRING", "description": "File name with extension"], "hint": ["type": "STRING", "description": "Project or folder name if known"]], ["name"])],
             ["name": "click", "description": "Click an element on the screen.",
              "parameters": obj(["target": target, "kind": ["type": "STRING", "enum": ["click", "double", "right"]]], ["target"])],
             ["name": "type_text", "description": "Type text into the focused field or editor (code too).",

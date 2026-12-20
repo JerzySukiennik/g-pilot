@@ -61,6 +61,16 @@ enum Safety {
         return (attr(el, kAXRoleAttribute as String), text)
     }
 
+    /// Title of the highlighted item of an open menu (context menus are driven with arrows and Enter).
+    static func highlightedMenuItem() -> String {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &v) == .success,
+              let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return "" }
+        let el = v as! AXUIElement
+        guard attr(el, kAXRoleAttribute as String) == "AXMenuItem" else { return "" }
+        return attr(el, kAXTitleAttribute as String)
+    }
+
     static func focusedIsSecure() -> Bool {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &v) == .success,
@@ -98,6 +108,12 @@ enum Safety {
             }
         case .key(let c):
             let k = c.lowercased().replacingOccurrences(of: " ", with: "")
+            if ["enter", "return", "space"].contains(k) {
+                let item = highlightedMenuItem()
+                if !item.isEmpty && (hits(delete, item) || hits(send, item) || hits(pay, item)) {
+                    return SafetyCheck(risk: .delete, label: "Wybrać „\(item)” z menu w \(appName)?")
+                }
+            }
             if (k == "enter" || k == "return" || k == "cmd+enter" || k == "cmd+return") && inMessenger {
                 return SafetyCheck(risk: .send, label: "Nacisnąć Enter w \(appName). To może wysłać wiadomość.")
             }
