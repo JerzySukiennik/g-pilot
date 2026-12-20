@@ -167,6 +167,15 @@ enum Apps {
         return out
     }
 
+    /// Whether the user's words name this app (English, localized or Polish name), e.g. "zamknij kalkulator".
+    static func mentioned(_ name: String, in words: String) -> Bool {
+        let w = Direct.fold(words)
+        guard let (url, label) = find(name) else { return w.contains(Direct.fold(name)) }
+        let english = Direct.fold(url.deletingPathExtension().lastPathComponent)
+        let names = [english, Direct.fold(label), Direct.fold(name)] + polish.filter { $0.value == english }.map(\.key)
+        return names.contains { !$0.isEmpty && w.contains($0) }
+    }
+
     static func find(_ query: String) -> (URL, String)? {
         let q = Direct.fold(query)
         guard q.count >= 2 else { return nil }

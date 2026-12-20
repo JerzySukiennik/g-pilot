@@ -53,6 +53,15 @@ final class Live: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
         send(["realtimeInput": ["video": ["mimeType": "image/jpeg", "data": jpeg.base64EncodedString()]]])
     }
 
+    /// A sharp full screenshot added to the context without asking for a reply. Live downsizes realtime video frames,
+    /// so the model gets one of these when the user starts speaking and judges places and small text better.
+    func context(_ jpeg: Data) {
+        send(["clientContent": ["turns": [["role": "user", "parts": [
+            ["inlineData": ["mimeType": "image/jpeg", "data": jpeg.base64EncodedString()]],
+            ["text": "(ekran teraz)"]
+        ]]], "turnComplete": false]])
+    }
+
     /// A typed request in place of speech (gpilot://say, tests).
     func text(_ t: String) {
         send(["clientContent": ["turns": [["role": "user", "parts": [["text": t]]]], "turnComplete": true]])

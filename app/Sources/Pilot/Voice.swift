@@ -45,6 +45,8 @@ final class Voice: ObservableObject {
         if !on { await start(mic: false) }
         guard let live else { return }
         lastActivity = Date()
+        newUtterance()
+        utterance = text
         board.heard = text
         live.text(text)
     }
@@ -89,6 +91,12 @@ final class Voice: ObservableObject {
             }
             guard let l = connected else { throw lastError ?? PilotError.message("Gemini Live nie odpowiada.") }
             live = l
+            if resume == nil {
+                let f = DateFormatter()
+                f.locale = Locale(identifier: "pl_PL")
+                f.dateFormat = "EEEE, d MMMM yyyy, HH:mm"
+                l.send(["clientContent": ["turns": [["role": "user", "parts": [["text": "(dzisiaj jest \(f.string(from: Date())))"]]]], "turnComplete": false]])
+            }
             mic.onChunk = { [weak l, weak board] pcm, level in
                 l?.audio(pcm)
                 DispatchQueue.main.async { MainActor.assumeIsolated { board?.level = level } }
@@ -131,12 +139,29 @@ final class Voice: ObservableObject {
         }
     }
 
+    private var utterance = ""
+    private var lastHeardAt = Date.distantPast
+
     private func heard(_ t: String) {
         lastActivity = Date()
-        sinceHeard = 0
-        recent = []
+        if Date().timeIntervalSince(lastHeardAt) > 1.5 { newUtterance() }
+        lastHeardAt = Date()
+        utterance += t
         heardLine = String((heardLine + t).suffix(160))
         board.heard = heardLine.trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The user starts saying something new: log what they said before, drop old questions (this is the answer),
+    /// reset the brakes and give the model a sharp picture of the screen.
+    private func newUtterance() {
+        if !utterance.trimmingCharacters(in: .whitespaces).isEmpty { vlog?.write(["heard": utterance.trimmingCharacters(in: .whitespaces)]) }
+        utterance = ""
+        sinceHeard = 0
+        recent = []
+        board.clearQuestions()
+        if let jpeg = pilot.screen.liveJPEG(width: 1440, ink: board.strokes.map(\.points), screenWidth: board.screen.width, quality: 0.7) {
+            live?.context(jpeg)
+        }
     }
 
     /// Up to 2 frames a second when the screen or the user's ink changed, otherwise one every 4 s so the model
@@ -180,6 +205,15 @@ final class Voice: ObservableObject {
                 out.append(["id": c.id, "name": c.name, "response": ["result": r]])
             }
             self.board.busy = ""
+            // After anything that changes the screen, send what it looks like now together with the result:
+            // realtime frames lag, and without this the model pressed "next month" twice before seeing the first.
+            let acted = calls.contains { ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file", "reveal_folder"].contains($0.name) }
+            if acted, self.on {
+                _ = await self.pilot.screen.settle(since: Date(), expect: 0.35)
+                if let jpeg = self.pilot.screen.liveJPEG(width: 1440, ink: self.board.strokes.map(\.points), screenWidth: self.board.screen.width, quality: 0.7) {
+                    self.live?.context(jpeg)
+                }
+            }
             self.live?.respond(out)
             self.lastActivity = Date()
         }
@@ -187,7 +221,7 @@ final class Voice: ObservableObject {
 
     private func run(_ c: Live.Call) async -> String {
         func s(_ k: String) -> String { (c.args[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
-        let acts = ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file"]
+        let acts = ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file", "reveal_folder"]
         if acts.contains(c.name) {
             let sig = c.name + "|" + s("target") + s("keys") + s("name") + s("text").prefix(40)
             let tries = recent.suffix(6).filter { $0 == sig }.count
@@ -225,11 +259,36 @@ final class Voice: ObservableObject {
             return await pilot.toolOpen(s("name"))
         case "reveal_file", "open_file":
             board.busy = (c.name == "reveal_file" ? "Szukam w Finderze: " : "Otwieram: ") + s("name")
-            let found = await Files.find(s("name"), hint: s("hint"))
-            guard let url = found.first else { return "no file named \(s("name")) in the home folder" }
-            let hint = s("hint").lowercased()
-            if !hint.isEmpty && !url.path.lowercased().contains(hint) {
-                return "no file named \(s("name")) in a folder matching \"\(s("hint"))\". G-Pilot may not have access to Downloads or Documents yet (macOS asks once); ask the user."
+            var url: URL
+            let given = (s("path") as NSString).expandingTildeInPath
+            if !given.isEmpty, FileManager.default.fileExists(atPath: given) {
+                url = URL(fileURLWithPath: given)
+            } else {
+                let found = await Files.find(s("name"), hint: s("hint"))
+                guard let first = found.first else { return "no file named \(s("name")) in the home folder" }
+                let hint = s("hint")
+                let best = Files.fits(first, hint: hint)
+                if !hint.isEmpty && best == 0 {
+                    // The user named the folder in their own words ("Michael Jackson"): list every project that has
+                    // the file so the model can match the meaning (Motown 25) and call again with that name as hint.
+                    let have = Set(found.compactMap(Files.project))
+                    let without = Files.projects().map(\.name).filter { !have.contains($0) }
+                    if !have.isEmpty {
+                        return "no folder path contains \"\(hint)\". Projects that have \(s("name")): " + have.sorted().prefix(80).joined(separator: ", ")
+                            + ". Projects WITHOUT it: " + without.prefix(120).joined(separator: ", ")
+                            + ". If the project the user means is in the first list, call again with hint set to its exact name. If it is in the second list, that project has no such file: tell the user with ask and offer to open the project folder (reveal_folder)."
+                    }
+                    return "no file named \(s("name")) in a folder matching \"\(hint)\". Files with that name: " + Files.describe(Array(found.prefix(8)), limit: 8)
+                        + ". Pick one with path, or ask the user which one."
+                }
+                // Several equally good files: let the model choose from the list (it knows what the user means,
+                // e.g. "the Michael Jackson folder" = Motown 25) instead of opening the most recent one.
+                let tied = found.filter { Files.fits($0, hint: hint) == best }
+                if tied.count > 1 {
+                    return "several files fit: " + Files.describe(Array(tied.prefix(10)), limit: 10)
+                        + ". Call again with path set to the one the user means; if you cannot tell, ask the user."
+                }
+                url = first
             }
             // `open -R` reliably opens a Finder window with the file selected and brings Finder forward;
             // NSWorkspace.activateFileViewerSelecting did nothing when called from G-Pilot in the background.
@@ -237,11 +296,22 @@ final class Voice: ObservableObject {
             o.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             o.arguments = c.name == "reveal_file" ? ["-R", url.path] : [url.path]
             try? o.run()
-            let others = found.count > 1 ? " (\(found.count - 1) other files have this name, e.g. \(Files.describe(Array(found.dropFirst()))); if the user meant another one, use hint)" : ""
-            return (c.name == "reveal_file" ? "shown in Finder: " : "opened: ") + Files.describe([url]) + others
+            return (c.name == "reveal_file" ? "shown in Finder: " : "opened: ") + Files.describe([url])
+        case "reveal_folder":
+            let want = Direct.fold(s("name"))
+            let all = Files.projects()
+            guard let hit = all.first(where: { Direct.fold($0.name) == want }) ?? all.first(where: { Direct.fold($0.name).hasSuffix("/" + want) })
+                    ?? all.first(where: { Direct.fold($0.name).contains(want) }) else {
+                return "no project folder named \(s("name")). Projects: " + all.map(\.name).prefix(120).joined(separator: ", ")
+            }
+            let o = Process()
+            o.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            o.arguments = [hit.url.path]
+            try? o.run()
+            return "opened the folder \(hit.name) in Finder"
         case "quit_app":
             board.busy = "Zamykam \(s("name"))"
-            return await pilot.toolQuit(s("name"))
+            return await pilot.toolQuit(s("name"), named: Apps.mentioned(s("name"), in: utterance + " " + heardLine))
         case "click":
             board.busy = "Klikam: \(s("target"))"
             return await pilot.toolClick(s("target"), kind: s("kind"))
@@ -309,7 +379,7 @@ final class Voice: ObservableObject {
     }
 
     static let instructions = """
-    Jesteś G-Pilotem: sterujesz Makiem użytkownika (macOS). Słyszysz go na żywo i widzisz jego ekran.
+    Jesteś G-Pilotem: sterujesz Makiem użytkownika (macOS). Słyszysz go na żywo i widzisz jego ekran. Dzisiejsza data jest w pierwszej wiadomości.
     Zasady:
     1. Nigdy nic nie mówisz na głos i nie odpowiadasz słowami. Działasz wyłącznie przez narzędzia. Po wywołaniu narzędzi milczysz.
     2. Gdy użytkownik każe coś zrobić, zrób to narzędziami krok po kroku: open_app, quit_app, click, type_text, press_keys, scroll. Aplikację zamykasz przez quit_app, nigdy przez cmd+q. Po każdym kroku spójrz na ekran, zanim zrobisz następny.
@@ -322,6 +392,12 @@ final class Voice: ObservableObject {
     7. Wynik narzędzia mówi, czy się udało. "not visible" znaczy, że elementu nie ma na ekranie: opisz go inaczej, przewiń albo zapytaj. "refused" znaczy, że użytkownik się nie zgodził: nie ponawiaj.
     8. Jeśli użytkownik mówi do kogoś innego albo niczego nie chce, nic nie rób.
     8a. Jeśli coś nie wychodzi po 2 próbach, przestań: zamknij menu, które otworzyłeś (press_keys esc), i zapytaj przez ask. Nie poruszaj się po menu kontekstowym strzałkami i Enterem na ślepo.
+    10. Wszystko robisz sam. Nigdy nie proś użytkownika, żeby coś kliknął albo przewinął. Pytasz tylko o informacje, których nie da się zobaczyć (np. który z kilku plików).
+    11. Gdy znasz skrót klawiszowy, użyj go zamiast klikania: np. w Kalendarzu (widok miesiąca) do innej daty dochodzisz przewijaniem: scroll down (w przyszłość) albo up, amount 8 to mniej więcej tydzień, 30 to ok. miesiąc; po każdym przewinięciu sprawdź na zrzucie, czy szukany dzień jest już widoczny; cmd+t wraca do dzisiaj; nie klikaj strzałek miesięcy i nie używaj okna "przejdź do daty"; w Finderze nowe okno cmd+n; w przeglądarce nowa karta cmd+t. Po każdym kroku dostajesz zrzut ekranu "(ekran teraz)": sprawdź na nim efekt, zanim zrobisz następny krok.
+    11a. Daty bez roku to najbliższa przyszła taka data.
+    12. Miejsce na ekranie (lewo/prawo/góra) dopisuj do opisu celu tylko, gdy jesteś pewny. Gdy wynik to "not visible", opisz cel samym widocznym tekstem albo ikoną, bez miejsca.
+    13. Gdy reveal_file albo open_file zwraca kilka plików, wybierz ten, o który chodzi użytkownikowi (np. "folder Michaela Jacksona" to ten z Motown 25) i wywołaj je ponownie z path. Jeśli nie da się zgadnąć, zapytaj przez ask, podając 2-3 nazwy folderów.
+    14. Zamykaj tylko aplikacje, które użytkownik nazwał.
     9. Na tablicy piszesz po polsku, krótko i konkretnie, chyba że użytkownik chce inaczej. Kod piszesz w edytorze przez type_text, nie na tablicy.
     """
 
@@ -338,16 +414,18 @@ final class Voice: ObservableObject {
             ["name": "open_app", "description": "Open or bring to front a Mac app by name.", "parameters": obj(["name": str], ["name"])],
             ["name": "quit_app", "description": "Quit a Mac app by name. Use this to close an app, never cmd+q.", "parameters": obj(["name": str], ["name"])],
             ["name": "reveal_file", "description": "Show a file in a new Finder window, found by its file name anywhere in the user's home folder. Use this instead of clicking links or menus.",
-             "parameters": obj(["name": ["type": "STRING", "description": "File name with extension, e.g. README.md"], "hint": ["type": "STRING", "description": "Project or folder name if visible on the screen, e.g. G-Pilot"]], ["name"])],
+             "parameters": obj(["name": ["type": "STRING", "description": "File name, e.g. README.md"], "hint": ["type": "STRING", "description": "Words from the folder path the user means (project or folder name), e.g. G-Pilot or Motown 25"], "path": ["type": "STRING", "description": "Exact path from an earlier result, when choosing among several files"]], ["name"])],
+            ["name": "reveal_folder", "description": "Open one of the user's project folders in Finder by its name (e.g. Motown 25, G-Pilot).",
+             "parameters": obj(["name": str], ["name"])],
             ["name": "open_file", "description": "Open a file in its default app, found by its file name in the user's home folder.",
-             "parameters": obj(["name": ["type": "STRING", "description": "File name with extension"], "hint": ["type": "STRING", "description": "Project or folder name if known"]], ["name"])],
+             "parameters": obj(["name": ["type": "STRING", "description": "File name"], "hint": ["type": "STRING", "description": "Words from the folder path the user means"], "path": ["type": "STRING", "description": "Exact path from an earlier result"]], ["name"])],
             ["name": "click", "description": "Click an element on the screen.",
              "parameters": obj(["target": target, "kind": ["type": "STRING", "enum": ["click", "double", "right"]]], ["target"])],
             ["name": "type_text", "description": "Type text into the focused field or editor (code too).",
              "parameters": obj(["text": str, "press_enter": ["type": "BOOLEAN"]], ["text"])],
             ["name": "press_keys", "description": "Press a key or shortcut, e.g. enter, esc, tab, cmd+s, cmd+shift+4, down.",
              "parameters": obj(["keys": str], ["keys"])],
-            ["name": "scroll", "description": "Scroll the screen or the area of a target.",
+            ["name": "scroll", "description": "Scroll the screen or the area of a target. amount 1-40 (about 3 lines each; in Calendar's month view 8 is about one week).",
              "parameters": obj(["direction": ["type": "STRING", "enum": ["up", "down", "left", "right"]], "amount": ["type": "INTEGER"], "target": target], ["direction"])],
             ["name": "write_note", "description": "Write text on the board over the screen. Only when the user asks. Pass id to replace an existing note.",
              "parameters": obj(["text": str, "place": place, "near": near, "id": str], ["text"])],

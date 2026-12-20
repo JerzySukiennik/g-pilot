@@ -29,11 +29,14 @@ enum Files {
         await askForFolders()
         let clean = (name as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, !clean.contains("'") else { return [] }
+        // "README" without an extension matches README.md, README.txt and so on.
+        let bare = !clean.contains(".")
+        let query = bare ? "kMDItemFSName == '\(clean).*'c || kMDItemFSName == '\(clean)'c" : "kMDItemFSName == '\(clean)'c"
         let out: String = await withCheckedContinuation { c in
             DispatchQueue.global().async {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-                p.arguments = ["-onlyin", NSHomeDirectory(), "kMDItemFSName == '\(clean)'c"]
+                p.arguments = ["-onlyin", NSHomeDirectory(), query]
                 let pipe = Pipe()
                 p.standardOutput = pipe
                 p.standardError = FileHandle.nullDevice
@@ -43,24 +46,61 @@ enum Files {
                 c.resume(returning: String(decoding: data, as: UTF8.self))
             }
         }
-        let h = hint.lowercased().trimmingCharacters(in: .whitespaces)
+        let words = hint.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init).filter { $0.count >= 2 }
         let urls = out.split(separator: "\n").map(String.init)
             .filter { path in !skip.contains { path.contains($0) } }
             .map { URL(fileURLWithPath: $0) }
         func modified(_ u: URL) -> Date { (try? u.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast }
         // Hint first (a project name seen on the screen), then Jurek's project folders, then the most recent change.
         let projects = NSHomeDirectory() + "/Downloads/AI/"
+        func score(_ u: URL) -> Int { fits(u, hint: words.joined(separator: " ")) }
         return urls.sorted { a, b in
-            let ha = !h.isEmpty && a.path.lowercased().contains(h), hb = !h.isEmpty && b.path.lowercased().contains(h)
-            if ha != hb { return ha }
+            let ha = score(a), hb = score(b)
+            if ha != hb { return ha > hb }
             let pa = a.path.hasPrefix(projects), pb = b.path.hasPrefix(projects)
             if pa != pb { return pa }
             return modified(a) > modified(b)
         }
     }
 
-    static func describe(_ urls: [URL]) -> String {
+    /// How many hint words a path contains (0 = the hint does not fit at all).
+    /// Whole words only: "25" must be a word of the path ("Motown 25"), not digits inside "20191008050251".
+    static func fits(_ url: URL, hint: String) -> Int {
+        let tokens = Set(url.path.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init))
+        return hint.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+            .filter { $0.count >= 2 && tokens.contains($0) }.count
+    }
+
+    /// "ChatGPT/Motown 25" for a file right in a project folder of `~/Downloads/AI/<Claude|ChatGPT>/Projects/`
+    /// (or one group level below, like `AIe/G-Pilot`); nil for files deeper inside a project.
+    static func project(_ url: URL) -> String? {
+        let root = NSHomeDirectory() + "/Downloads/AI/"
+        guard url.path.hasPrefix(root) else { return nil }
+        let parts = url.path.dropFirst(root.count).split(separator: "/").map(String.init)
+        guard parts.count >= 4, parts[1] == "Projects", parts.count <= 5 else { return nil }
+        return ([parts[0]] + parts[2..<(parts.count - 1)]).joined(separator: "/")
+    }
+
+    /// Every project folder, "ChatGPT/Motown 25" → its URL (group folders like Claude/AIe are opened one level).
+    static func projects() -> [(name: String, url: URL)] {
+        let fm = FileManager.default
+        var out: [(String, URL)] = []
+        for side in ["Claude", "ChatGPT"] {
+            let base = URL(fileURLWithPath: NSHomeDirectory() + "/Downloads/AI/\(side)/Projects")
+            for d in (try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: [.isDirectoryKey])) ?? [] where d.hasDirectoryPath {
+                out.append(("\(side)/\(d.lastPathComponent)", d))
+                if d.lastPathComponent == "AIe" {
+                    for e in (try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: [.isDirectoryKey])) ?? [] where e.hasDirectoryPath {
+                        out.append(("\(side)/AIe/\(e.lastPathComponent)", e))
+                    }
+                }
+            }
+        }
+        return out.sorted { $0.0 < $1.0 }
+    }
+
+    static func describe(_ urls: [URL], limit: Int = 3) -> String {
         let home = NSHomeDirectory()
-        return urls.prefix(3).map { $0.path.replacingOccurrences(of: home, with: "~") }.joined(separator: ", ")
+        return urls.prefix(limit).map { $0.path.replacingOccurrences(of: home, with: "~") }.joined(separator: ", ")
     }
 }
