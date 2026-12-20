@@ -8,18 +8,25 @@ enum Files {
 
     /// Spotlight hides results from Downloads, Documents and Desktop from apps without access to those folders, and
     /// Jurek's projects live in Downloads. Listing each folder once makes macOS ask for access (one prompt per folder).
-    private static var asked = false
+    /// The first listing blocks until the user answers macOS's prompt, so it runs off the main thread: the panel and
+    /// the board keep working while the question is on the screen.
+    nonisolated(unsafe) private static var asked = false
 
-    @MainActor static func askForFolders() {
+    static func askForFolders() async {
         guard !asked else { return }
         asked = true
-        for f in ["Downloads", "Documents", "Desktop"] {
-            _ = try? FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/" + f)
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                for f in ["Downloads", "Documents", "Desktop"] {
+                    _ = try? FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/" + f)
+                }
+                c.resume()
+            }
         }
     }
 
     static func find(_ name: String, hint: String = "") async -> [URL] {
-        await MainActor.run { askForFolders() }
+        await askForFolders()
         let clean = (name as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, !clean.contains("'") else { return [] }
         let out: String = await withCheckedContinuation { c in
