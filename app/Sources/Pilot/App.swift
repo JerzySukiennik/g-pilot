@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: PanelController!
     private var hotkey: Hotkey?
     private var hold: HoldKey?
+    private let collector = Collector()
     private var board: Board!
     private var voice: Voice!
     private var demo: LookDemo?
@@ -42,7 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pilot.reveal = { [weak self] in self?.panel.show() }
         pilot.giveBack = { [weak self] in self?.panel.handBack() }
         pilot.voiceTakes = { [weak self] text in
-            guard let self, self.voice.on else { return false }
+            guard let self else { return false }
+            // Instant commands and single clicks stay local. Anything longer goes to Gemini: the small model on the HP
+            // cannot plan ("otwórz painta i narysuj ludzika" made it open new windows in a loop).
+            if !self.voice.on && (Direct.match(text) != nil || FastPath.match(text) != nil || Voice.key() == nil) { return false }
             self.panel.handBack()
             Task { await self.voice.type(text) }
             return true
@@ -64,6 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         h.onRelease = { [weak self] in self?.voice.released() }
         h.onCancel = { [weak self] in self?.voice.cancelled() }
         hold = h
+        collector.paused = { [weak self] in (self?.pilot.busy ?? false) || !(self?.board.busy.isEmpty ?? true) }
+        collector.start()
         if !pendingURLs.isEmpty {
             let urls = pendingURLs
             pendingURLs = []
@@ -160,6 +166,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(withTitle: "Słuchaj cały czas / przestań", action: #selector(toggleVoice), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Rysuj / przestań", action: #selector(toggleDraw), keyEquivalent: "").target = self
         appMenu.addItem(withTitle: "Wyczyść tablicę", action: #selector(clearBoard), keyEquivalent: "").target = self
+        let collect = NSMenuItem(title: "Zbieraj lekcje w tle", action: #selector(toggleCollect(_:)), keyEquivalent: "")
+        collect.target = self
+        collect.state = collector.enabled ? .on : .off
+        appMenu.addItem(collect)
         let speedItem = NSMenuItem(title: "Prędkość myszy", action: nil, keyEquivalent: "")
         let speedMenu = NSMenu(title: "Prędkość myszy")
         for sp in Pilot.Speed.allCases {
@@ -189,6 +199,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleVoice() { voice.toggle() }
     @objc private func toggleDraw() { board.toggleDrawing() }
     @objc private func clearBoard() { board.clear() }
+    @objc private func toggleCollect(_ item: NSMenuItem) {
+        collector.enabled.toggle()
+        item.state = collector.enabled ? .on : .off
+    }
     @objc private func setSpeed(_ sender: NSMenuItem) {
         if let r = sender.representedObject as? String, let sp = Pilot.Speed(rawValue: r) { pilot.speed = sp }
     }

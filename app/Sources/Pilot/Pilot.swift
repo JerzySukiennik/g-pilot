@@ -42,7 +42,7 @@ final class Pilot: ObservableObject {
     private var history: [String] = []
     private var log: RunLog?
     private var lastEsc = Date.distantPast
-    private let maxSteps = 15
+    private let maxSteps = 6
     var avoid: (CGPoint) -> Void = { _ in }
 
     var hasAccess: Bool { Executor.allowed && ScreenStream.allowed }
@@ -711,6 +711,23 @@ final class Pilot: ObservableObject {
     /// 2026", "kalendarz główny") scrolls the middle of the front window at once instead of asking the HP for 2-3 s.
     private static let subArea = try! NSRegularExpression(pattern:
         "\\b(pas\\w*|boczn\\w*|panel\\w*|list\\w*|kolumn\\w*|tabel\\w*|okienk\\w*|popup|dialog\\w*|menu|sidebar|list|column|table|pane|panel|inspector|drawer)\\b")
+
+    func toolDraw(_ strokes: [[(Int, Int)]]) async -> String {
+        let pts = strokes.map { $0.map { exec.point($0.0, $0.1) } }.filter { $0.count >= 2 }
+        guard !pts.isEmpty else { return "no strokes with at least 2 points" }
+        await userAppInFront()
+        do {
+            try await acting {
+                marker.show(at: pts[0][0])
+                defer { marker.hide() }
+                try await exec.draw(pts)
+            }
+            _ = await screen.settle(since: Date(), expect: 0.4)
+            return "drew \(pts.count) strokes"
+        } catch {
+            return "drawing failed"
+        }
+    }
 
     func toolScroll(_ direction: String, amount: Int, target: String) async -> String {
         var at = frontWindowCenter() ?? CGPoint(x: exec.screen.midX, y: exec.screen.midY)

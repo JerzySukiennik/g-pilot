@@ -190,6 +190,33 @@ final class Executor {
         post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: b, mouseButton: .left))
     }
 
+    /// Draws strokes with the real mouse (paint apps, canvases), then puts the cursor back where the user had it.
+    func draw(_ strokes: [[CGPoint]]) async throws {
+        let home = current()
+        for s in strokes where s.count >= 2 {
+            post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: s[0], mouseButton: .left))
+            onMove(s[0])
+            try await pause(0.03)
+            post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: s[0], mouseButton: .left))
+            for i in 1..<s.count {
+                // Fill in between the given points so the app sees a smooth drag.
+                let a = s[i - 1], b = s[i]
+                let n = max(1, Int(hypot(b.x - a.x, b.y - a.y) / 6))
+                for k in 1...n {
+                    let t = CGFloat(k) / CGFloat(n)
+                    let q = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+                    post(CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: q, mouseButton: .left))
+                    onMove(q)
+                    try await pause(0.006)
+                }
+            }
+            post(CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: s[s.count - 1], mouseButton: .left))
+            try await pause(0.05)
+        }
+        CGWarpMouseCursorPosition(home)
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
     func scroll(at p: CGPoint, direction: String, amount: Int) async throws {
         let home = current()
         if ownCursor {

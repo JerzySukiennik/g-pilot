@@ -324,7 +324,7 @@ final class Voice: ObservableObject {
             self.board.busy = ""
             // After anything that changes the screen, send what it looks like now together with the result:
             // realtime frames lag, and without this the model pressed "next month" twice before seeing the first.
-            let acted = calls.contains { ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file", "reveal_folder", "open_url", "compose_email"].contains($0.name) }
+            let acted = calls.contains { ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file", "reveal_folder", "open_url", "compose_email", "draw_strokes"].contains($0.name) }
             if acted, self.on {
                 _ = await self.pilot.screen.settle(since: Date(), expect: 0.35)
                 if let jpeg = self.pilot.screen.liveJPEG(width: 1440, ink: self.board.strokes.map(\.points), screenWidth: self.board.screen.width, quality: 0.7) {
@@ -338,7 +338,7 @@ final class Voice: ObservableObject {
 
     private func run(_ c: Live.Call) async -> String {
         func s(_ k: String) -> String { (c.args[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
-        let acts = ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file", "reveal_folder", "open_url", "compose_email"]
+        let acts = ["open_app", "quit_app", "click", "type_text", "press_keys", "scroll", "reveal_file", "open_file", "reveal_folder", "open_url", "compose_email", "draw_strokes"]
         if acts.contains(c.name) {
             let sig = c.name + "|" + s("target") + s("keys") + s("name") + s("text").prefix(40)
             let tries = recent.suffix(6).filter { $0 == sig }.count
@@ -414,6 +414,19 @@ final class Voice: ObservableObject {
             o.arguments = c.name == "reveal_file" ? ["-R", url.path] : [url.path]
             try? o.run()
             return (c.name == "reveal_file" ? "shown in Finder: " : "opened: ") + Files.describe([url])
+        case "draw_strokes":
+            // [[[x,y],[x,y],...], ...] in 0-1000 screen coordinates
+            let raw = (c.args["strokes"] as? [Any]) ?? []
+            let strokes: [[(Int, Int)]] = raw.compactMap { s in
+                (s as? [Any])?.compactMap { p -> (Int, Int)? in
+                    guard let a = p as? [Any], a.count >= 2 else { return nil }
+                    let x = (a[0] as? Int) ?? (a[0] as? Double).map { Int($0) }, y = (a[1] as? Int) ?? (a[1] as? Double).map { Int($0) }
+                    guard let x, let y else { return nil }
+                    return (max(0, min(1000, x)), max(0, min(1000, y)))
+                }
+            }
+            board.busy = "Rysuję"
+            return await pilot.toolDraw(strokes)
         case "open_url":
             var raw = s("url")
             if !raw.hasPrefix("http") { raw = "https://" + raw }
@@ -532,6 +545,7 @@ final class Voice: ObservableObject {
     12. Miejsce na ekranie (lewo/prawo/góra) dopisuj do opisu celu tylko, gdy jesteś pewny. Gdy wynik to "not visible", opisz cel samym widocznym tekstem albo ikoną, bez miejsca.
     13. Gdy reveal_file albo open_file zwraca kilka plików, wybierz ten, o który chodzi użytkownikowi (np. "folder Michaela Jacksona" to ten z Motown 25) i wywołaj je ponownie z path. Jeśli nie da się zgadnąć, zapytaj przez ask, podając 2-3 nazwy folderów.
     14. Zamykaj tylko aplikacje, które użytkownik nazwał.
+    14b. Do rysowania w aplikacji (np. Paint w przeglądarce: https://jspaint.app) używasz draw_strokes z punktami wewnątrz płótna, które widzisz na ostatnim zrzucie.
     14a. Serwisy internetowe otwierasz w przeglądarce przez open_url, nie w aplikacjach: maile to Gmail w przeglądarce (nie aplikacja Mail), a nowy mail piszesz przez compose_email (adresat, temat, treść), potem pokazujesz go użytkownikowi; YouTube, Kalendarz Google, Dysk, ChatGPT, GitHub, Instagram też w przeglądarce.
     15. Jeśli aplikacja pokazuje logowanie, dodawanie konta albo prośbę o hasło (np. Mail bez konta pokazuje "Add Account"), przerwij: nie wpisuj tam nic, zamknij to okno (press_keys esc) i zapytaj przez ask, jak ma to zrobić.
     16. Wysłanie wiadomości, maila albo posta zawsze potwierdza użytkownik w okienku G-Pilota; przygotuj wszystko, a na końcu poproś o zgodę.
@@ -552,6 +566,8 @@ final class Voice: ObservableObject {
             ["name": "quit_app", "description": "Quit a Mac app by name. Use this to close an app, never cmd+q.", "parameters": obj(["name": str], ["name"])],
             ["name": "reveal_file", "description": "Show a file in a new Finder window, found by its file name anywhere in the user's home folder. Use this instead of clicking links or menus.",
              "parameters": obj(["name": ["type": "STRING", "description": "File name, e.g. README.md"], "hint": ["type": "STRING", "description": "Words from the folder path the user means (project or folder name), e.g. G-Pilot or Motown 25"], "path": ["type": "STRING", "description": "Exact path from an earlier result, when choosing among several files"]], ["name"])],
+            ["name": "draw_strokes", "description": "Draw with the mouse in an app (a paint app, a canvas): each stroke is a list of [x, y] points, 0-1000 from the top-left of the screen, drawn as one drag. Look at the latest screenshot to place it inside the canvas.",
+             "parameters": obj(["strokes": ["type": "ARRAY", "items": ["type": "ARRAY", "items": ["type": "ARRAY", "items": ["type": "INTEGER"]]]]], ["strokes"])],
             ["name": "open_url", "description": "Open a web address in the user's browser (Apogee). Use it for web services: Gmail, YouTube, Google Calendar, Drive, ChatGPT, GitHub, Instagram and any site.",
              "parameters": obj(["url": str], ["url"])],
             ["name": "compose_email", "description": "Open a new Gmail message in the browser with recipient, subject and body filled in. It does not send.",
